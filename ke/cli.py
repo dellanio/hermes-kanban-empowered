@@ -5,11 +5,12 @@ import os
 import time
 from typing import Any, Optional
 
-from . import board_status, conditions, guards_watch, hermes_api, inbound, panel, telegram
+from . import board_status, conditions, guards_watch, handoff, hermes_api, inbound, panel, telegram
 from .leader import LeaderLock
 from .messages import render_done, t
 from .settings import Settings
 from .store import Store
+from .waits import current_block
 
 WATCH_INTERVAL_S = 5
 
@@ -42,6 +43,8 @@ def setup(parser: Any) -> None:
     dn = sub.add_parser("done", help="Resolve a card's human wait (same as replying \"done\" on Telegram)")
     dn.add_argument("card", help="card id (e.g. t_1a2b3c4d)")
     dn.add_argument("--board", default=None, help="board slug (default: search all boards)")
+    dn.add_argument("--worker", action="store_true",
+                    help="unblock even a card a worker cannot run (by default such a card is left blocked)")
     rl = sub.add_parser("release", help="Hand a guarded card to another profile (active_pr / blocker_auth guards)")
     rl.add_argument("card", help="card id (e.g. t_1a2b3c4d)")
     rl.add_argument("--to", required=True, help="profile that takes the card over")
@@ -72,7 +75,7 @@ def run(args: Any) -> int:
             return run_status_watch(settings)
         return run_status(settings)
     if cmd == "done":
-        return run_done(settings, args.card, getattr(args, "board", None))
+        return run_done(settings, args.card, getattr(args, "board", None), worker=bool(getattr(args, "worker", False)))
     if cmd == "release":
         return run_release(settings, args.card, args.to, getattr(args, "board", None))
     if cmd == "board-status":
@@ -177,11 +180,13 @@ def run_release(settings: Settings, card: str, to_profile: str, board: Optional[
         store.close()
 
 
-def run_done(settings: Settings, card: str, board: Optional[str]) -> int:
+def run_done(settings: Settings, card: str, board: Optional[str], worker: bool = False) -> int:
     """Resolve the open human wait of ``card`` from the command line. Exit 1 when nothing changed.
 
     Same state and version checks as a Telegram reply: the card must still be blocked on the
-    block the plugin is tracking (its wait row), otherwise nothing is touched.
+    block the plugin is tracking (its wait row), otherwise nothing is touched. A card a worker cannot
+    run (``ke.handoff.route``) is not unblocked unless ``worker``: the step is done where the command runs,
+    and the card is completed there.
     """
     b = _locate_card(card, board)
     if b is None:
@@ -193,6 +198,16 @@ def run_done(settings: Settings, card: str, board: Optional[str]) -> int:
             print(t("done.no_wait", card=card, board=b))
             return 1
         who = "cli:" + _os_user()
+        if not worker:
+            with hermes_api.connect(b) as conn:
+                task = hermes_api.task(conn, card)
+                block = current_block(task, hermes_api.events(conn, card)) if task is not None else None
+            reason = handoff.route(store, settings, b, task, block) if task is not None else None
+            if reason is not None:
+                print(t("done.outside", card=card, reason=handoff.reason_text(reason, task.assignee or "")))
+                return 1
+        else:
+            handoff.forget(store, b, card, int(time.time()))
         done, held = inbound.resolve_wait(
             hermes_api, store, b, card, int(wait["version"]),
             t("inbound.comment.cli", user=who), time.time(), who,

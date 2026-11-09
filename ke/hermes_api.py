@@ -122,6 +122,25 @@ def events(conn: sqlite3.Connection, tid: str) -> list:
     return _kb.list_events(conn, tid)
 
 
+def flow_events(conn: sqlite3.Connection, since: int, kinds) -> dict[str, list]:
+    """Events of ``kinds`` for every card that is still open or had an event since ``since``, grouped by
+    card, oldest first (Hermes' ``Event`` rows). One read for the whole board; heartbeats are never read."""
+    kinds = list(kinds)
+    marks = ",".join("?" * len(kinds))
+    rows = conn.execute(
+        f"SELECT * FROM task_events WHERE kind IN ({marks}) AND task_id IN ("
+        "SELECT task_id FROM task_events WHERE created_at >= ? "
+        "UNION SELECT id FROM tasks WHERE status NOT IN ('done', 'archived')) "
+        "ORDER BY created_at ASC, id ASC",
+        (*kinds, int(since)),
+    ).fetchall()
+    out: dict[str, list] = {}
+    for row in rows:
+        event = _kb.Event.from_row(row)
+        out.setdefault(event.task_id, []).append(event)
+    return out
+
+
 def comments(conn: sqlite3.Connection, tid: str) -> list:
     return _kb.list_comments(conn, tid)
 
@@ -186,16 +205,16 @@ def redact(text: str) -> str:
         return ""
 
 
-def summarize(system: str, text: str) -> str:
-    """One short text from the Hermes auxiliary model (``auxiliary.kanban_empowered`` in config.yaml, else auto)."""
+def summarize(system: str, text: str, max_tokens: int = 160, timeout: int = 30) -> str:
+    """One text from the Hermes auxiliary model (``auxiliary.kanban_empowered`` in config.yaml, else auto)."""
     from agent.auxiliary_client import call_llm, extract_content_or_reasoning
     from agent.redact import redact_sensitive_text
 
     response = call_llm(
         task="kanban_empowered",
         messages=[{"role": "system", "content": system}, {"role": "user", "content": text}],
-        max_tokens=160,
-        timeout=30,
+        max_tokens=max_tokens,
+        timeout=timeout,
     )
     return redact_sensitive_text(extract_content_or_reasoning(response) or "", force=True).strip()
 

@@ -51,11 +51,11 @@ plugins:
     kanban-empowered:
       settings:
         telegram_owner_id: 123456789   # your Telegram user id (also your private chat id with the bot)
-        default_owner: sponsor
+        default_owner: owner
         language: en                   # optional; empty follows Hermes
 ```
 
-Equivalent nested form: `telegram.owner_ids: { sponsor: 123456789 }` and `waits.default_owner`.
+Equivalent nested form: `telegram.owner_ids: { owner: 123456789 }` and `waits.default_owner`.
 The coordinator profile also needs `TELEGRAM_BOT_TOKEN` (the gateway's bot), as Hermes already has it for its Telegram adapter; the plugin reads it only through Hermes' secret scope.
 Every profile must agree on `coordinator_profile` and `shared_state_dir`; leaving both at their
 defaults everywhere is consistent. Full key list: [README](../README.md#configuration).

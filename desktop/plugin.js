@@ -5,13 +5,16 @@
  * '@hermes/plugin-sdk', 'react' and 'react/jsx-runtime', and talks only to the plugin's own backend
  * (dashboard/plugin_api.py, mounted at /api/plugins/kanban-empowered) through ctx.rest:
  *
- *   GET  /settings  the two Desktop switches (sidebar entry, Kanban header button) and the language
+ *   GET  /settings  the two Desktop switches (sidebar entry, Kanban header button), the language and the version
  *   GET  /i18n      every ui.* string in the plugin language (the brand name is never translated)
  *   GET  /overview  metrics, "needs you", running cards, coordinator timeline, infrastructure (polled)
  *   GET  /count     the number of waits that need you (the Kanban header button's badge)
  *   GET  /item      one item: the reminder text exactly as Telegram shows it, conditions, comments
+ *   GET  /graph     the project map of one board: up to 100 cards, links, levels and timeline periods
+ *   GET  /card      one card for the map's read-only panel
  *   POST /answer    the owner's answer, classified and applied exactly like a Telegram reply
  *   POST /board-status  a board's status (active / suspended / done) from the "Projects" panel
+ *   POST /outside   "run outside a worker" for one card (an answer then hands it off instead of unblocking)
  *
  * Board status: items of a suspended or done board come in overview.suspended and are shown in a collapsed
  * "Suspended projects (N)" section below "Needs you" (still openable and answerable); every item, running row
@@ -49,7 +52,7 @@ import {
   useQuery,
   useQueryClient
 } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'kanban-empowered'
@@ -72,6 +75,7 @@ const FALLBACK = {
   'ui.offline': 'Offline',
   'ui.loading': 'Loading…',
   'ui.settings': 'Plugin settings',
+  'ui.version': 'Installed plugin version',
   'ui.error.title': 'Kanban Empowered is not answering',
   'ui.error.backend': 'Enable the kanban-empowered plugin (plugins.enabled in config.yaml) and restart the gateway.',
   'ui.error.retry': 'Retry',
@@ -159,6 +163,17 @@ function useStrings() {
   return makeT((query.data && query.data.strings) || {})
 }
 
+function useVersion() {
+  const query = useQuery({
+    queryKey: [ID, 'settings'],
+    queryFn: () => api('/settings'),
+    staleTime: 300000,
+    retry: 1
+  })
+
+  return (query.data && query.data.version) || ''
+}
+
 function overviewKey(board) {
   return [ID, 'overview', board || 'all']
 }
@@ -222,6 +237,31 @@ const CSS = `
 .ke-chain-start { color: var(--ui-yellow); font-size: 0.6875rem; font-weight: 600; }
 .ke-chain-name { font-weight: 600; font-size: 0.8125rem; overflow-wrap: anywhere; }
 .ke-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ke-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--ui-stroke-tertiary); }
+.ke-tab { padding: 7px 14px; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; background: none;
+  color: var(--ui-text-tertiary); cursor: pointer; font: inherit; }
+.ke-tab[aria-selected="true"] { background: var(--ui-bg-quinary); border-color: var(--ui-stroke-tertiary); color: var(--ui-text-primary); font-weight: 600; }
+.ke-flow-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--ui-text-tertiary); }
+.ke-chip-btn { border: 1px solid var(--ui-stroke-tertiary); border-radius: 999px; padding: 2px 10px; background: none; color: var(--ui-text-secondary);
+  cursor: pointer; font: inherit; font-size: 0.75rem; }
+.ke-chip-btn[aria-pressed="true"] { background: var(--ui-bg-quaternary); color: var(--ui-text-primary); border-color: var(--ui-stroke-secondary); }
+.ke-audit { border-left: 3px solid var(--ui-yellow); border-radius: 6px; padding: 10px 12px; line-height: 1.55;
+  background: color-mix(in srgb, var(--ui-yellow) 8%, transparent); }
+.ke-audit-title { font-weight: 600; margin-right: 4px; }
+.ke-flow-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.ke-flow-wide { grid-column: 1 / -1; }
+.ke-hbar-row { display: grid; grid-template-columns: minmax(80px, 140px) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.ke-hbar { display: flex; height: 14px; border-radius: 3px; overflow: hidden; background: var(--ui-bg-quaternary); }
+.ke-hbar > span { display: block; height: 100%; }
+.ke-legend { display: flex; flex-wrap: wrap; gap: 10px; color: var(--ui-text-tertiary); font-size: 0.75rem; }
+.ke-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+.ke-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ke-kpi-value { font-size: 1.35rem; font-weight: 650; }
+.ke-cols-bars { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; align-items: end; height: 110px; }
+.ke-col-bar { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; height: 100%; font-size: 0.6875rem;
+  color: var(--ui-text-tertiary); text-align: center; }
+.ke-col-bar > span:first-child { color: var(--ui-text-secondary); }
+.ke-col-fill { width: 70%; border-radius: 3px 3px 0 0; min-height: 2px; }
 .ke-section { border: 1px solid var(--ui-stroke-tertiary); border-radius: 10px; background: var(--ui-bg-quinary); min-width: 0; }
 .ke-section-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--ui-stroke-tertiary); }
 .ke-section-title { font-weight: 600; }
@@ -231,7 +271,7 @@ const CSS = `
 .ke-empty { color: var(--ui-text-tertiary); padding: 6px 0; }
 .ke-card { border: 1px solid color-mix(in srgb, var(--ke-tone) 35%, var(--ui-stroke-tertiary)); border-left: 3px solid var(--ke-tone);
   border-radius: 8px; padding: 10px 12px; background: color-mix(in srgb, var(--ke-tone) 6%, transparent);
-  display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; user-select: text; -webkit-user-select: text; }
 .ke-card-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
 .ke-card-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ke-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
@@ -239,7 +279,29 @@ const CSS = `
   color: var(--ui-text-secondary); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .ke-chip-tone { border-color: color-mix(in srgb, var(--ke-tone) 45%, transparent); color: var(--ke-tone);
   background: color-mix(in srgb, var(--ke-tone) 12%, transparent); }
-.ke-need { color: var(--ui-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ke-need { color: var(--ui-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.ke-code { font-family: var(--ui-font-mono, monospace); font-size: 0.85em; padding: 0 4px; border-radius: 4px;
+  background: var(--ui-bg-quaternary); border: 1px solid var(--ui-stroke-tertiary); user-select: all; -webkit-user-select: all; }
+.ke-cmd { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0; padding: 6px 8px; border-radius: 6px;
+  border: 1px solid var(--ui-stroke-tertiary); background: var(--ui-bg-quinary); }
+.ke-cmd code { flex: 1; min-width: 0; font-family: var(--ui-font-mono, monospace); font-size: 0.75rem; white-space: pre-wrap;
+  overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.ke-project { border: 1px solid var(--ui-stroke-secondary, var(--ui-stroke-tertiary)); border-radius: 8px; min-width: 0; }
+.ke-project-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--ui-stroke-tertiary); }
+.ke-project-closed .ke-project-head { border-bottom: none; }
+.ke-project-title { font-weight: 600; font-size: 0.9375rem; color: var(--ui-text-primary); }
+.ke-project-body { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.ke-project-action { margin-left: auto; }
+.ke-story { border: 1px solid var(--ui-stroke-tertiary); border-left: 3px solid var(--ui-purple); border-radius: 8px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; user-select: text; -webkit-user-select: text; }
+.ke-story-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ke-story-title { font-weight: 600; }
+.ke-story-working { display: flex; align-items: center; gap: 10px; }
+.ke-spinner { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--ui-stroke-tertiary);
+  border-top-color: var(--ui-purple); animation: ke-spin 0.8s linear infinite; }
+@keyframes ke-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ke-spinner { animation: ke-map-pulse 1.6s ease-in-out infinite; } }
 .ke-options { display: flex; gap: 6px; flex-wrap: wrap; }
 .ke-card-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--ui-text-tertiary); font-size: 0.75rem; }
 .ke-table { display: flex; flex-direction: column; }
@@ -247,9 +309,17 @@ const CSS = `
   border-bottom: 1px solid var(--ui-stroke-tertiary); align-items: start; }
 .ke-tr:last-child { border-bottom: none; }
 .ke-runs { display: flex; flex-direction: column; gap: 10px; }
-.ke-run { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--ui-stroke-tertiary); border-radius: 8px; min-width: 0; }
+.ke-run { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--ui-stroke-tertiary); border-radius: 8px; min-width: 0; }
+@property --ke-arc-angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+.ke-arc { pointer-events: none; position: absolute; inset: -1px; border-radius: inherit; padding: 1.5px;
+  background: conic-gradient(from var(--ke-arc-angle), transparent 0deg, var(--ui-green) 55deg, transparent 110deg);
+  -webkit-mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude; animation: ke-arc-spin 2.2s linear infinite; }
+@keyframes ke-arc-spin { to { --ke-arc-angle: 360deg; } }
+@media (prefers-reduced-motion: reduce) { .ke-arc { animation: none; } }
 .ke-run-title { display: flex; align-items: baseline; gap: 8px; color: var(--ui-text-primary); font-weight: 600; overflow-wrap: anywhere; }
-.ke-run-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr); gap: 10px; }
+.ke-run-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
 .ke-run-field { min-width: 0; }
 .ke-run-value { color: var(--ui-text-secondary); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; overflow-wrap: anywhere; }
 .ke-run-label { color: var(--ui-text-tertiary); font-size: 0.6875rem; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 2px; }
@@ -290,8 +360,52 @@ const CSS = `
   padding: 7px 0; border-bottom: 1px solid var(--ui-stroke-tertiary); }
 .ke-proj-row:last-child { border-bottom: none; }
 .ke-note { font-size: 0.75rem; color: var(--ui-yellow); }
+.ke-map-bar { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ke-map-vp { position: relative; height: 520px; overflow: hidden; border-radius: 8px; border: 1px solid var(--ui-stroke-tertiary);
+  background-color: var(--ui-bg-quaternary); background-image: radial-gradient(var(--ui-stroke-tertiary) 1px, transparent 1px);
+  background-size: 20px 20px; cursor: grab; touch-action: none; user-select: none; }
+.ke-map-vp.ke-dragging { cursor: grabbing; }
+.ke-map-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.ke-map-lane { position: absolute; left: 0; border-bottom: 1px dashed var(--ui-stroke-tertiary); }
+.ke-map-lane-name { position: absolute; left: 10px; width: 92px; color: var(--ui-text-secondary); font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ke-map-head { position: absolute; top: 12px; width: 200px; text-align: center; color: var(--ui-text-secondary); font-weight: 600; }
+.ke-map-end { position: absolute; width: 150px; border: 1px dashed var(--ui-stroke-secondary); border-radius: 8px; padding: 10px;
+  display: flex; align-items: center; text-align: center; color: var(--ui-text-tertiary); font-size: 0.75rem; }
+.ke-map-svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.ke-map-svg path { fill: none; stroke: var(--ui-stroke-secondary); stroke-width: 1.5; transition: opacity 0.15s; }
+.ke-map-svg path.ke-hot { stroke: var(--ui-text-primary); stroke-width: 2.5; }
+.ke-map-card { position: absolute; width: 200px; height: 64px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--ke-tone);
+  background: color-mix(in srgb, var(--ke-tone) 12%, var(--ui-bg-elevated)); color: var(--ui-text-primary); text-align: left;
+  font: inherit; display: flex; flex-direction: column; justify-content: space-between; cursor: pointer; transition: opacity 0.15s; }
+.ke-map-card:focus-visible { outline: 2px solid var(--ui-text-primary); outline-offset: 2px; }
+.ke-map-done { color: var(--ui-text-tertiary); background: var(--ui-bg-quinary); }
+.ke-map-you { border-width: 2px; }
+.ke-map-dim { opacity: 0.22; }
+.ke-map-title { font-size: 0.75rem; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; }
+.ke-map-meta { display: flex; justify-content: space-between; gap: 6px; font-size: 0.6875rem; white-space: nowrap; color: var(--ui-text-secondary); }
+.ke-map-meta > span { overflow: hidden; text-overflow: ellipsis; }
+.ke-map-you .ke-map-meta > span:last-child { color: var(--ui-yellow); font-weight: 600; }
+.ke-map-pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-green); margin-right: 4px;
+  animation: ke-map-pulse 1.6s ease-in-out infinite; }
+@keyframes ke-map-pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .ke-map-pulse { animation: none; } }
+.ke-map-zoom { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 2px; align-items: center; padding: 3px; border-radius: 8px;
+  background: var(--ui-bg-elevated); border: 1px solid var(--ui-stroke-tertiary); cursor: default; }
+.ke-map-pct { min-width: 40px; text-align: center; color: var(--ui-text-secondary); font-size: 0.75rem; }
+.ke-map-note { position: absolute; left: 10px; top: 10px; padding: 3px 8px; border-radius: 6px; background: var(--ui-bg-elevated);
+  border: 1px solid var(--ui-stroke-tertiary); color: var(--ui-text-secondary); font-size: 0.75rem; pointer-events: none; }
+.ke-map-panel { position: absolute; right: 10px; top: 10px; width: 250px; max-height: 440px; overflow: auto; padding: 8px 12px 12px;
+  border-radius: 10px; background: var(--ui-bg-elevated); border: 1px solid var(--ui-stroke-secondary); cursor: default;
+  display: flex; flex-direction: column; gap: 6px; line-height: 1.45; }
+.ke-map-panel-title { font-weight: 600; overflow-wrap: anywhere; }
+.ke-map-link { background: none; border: none; padding: 0; color: var(--ui-text-primary); text-decoration: underline; cursor: pointer;
+  font: inherit; text-align: left; }
+.ke-map-invite { display: flex; align-items: center; justify-content: center; min-height: 140px; color: var(--ui-text-tertiary); text-align: center; }
 @container (max-width: 900px) {
   .ke-cols { grid-template-columns: minmax(0, 1fr); }
+  .ke-flow-grid { grid-template-columns: minmax(0, 1fr); }
   .ke-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ke-wrap { padding: 12px 12px 24px; }
 }
@@ -310,9 +424,9 @@ const TONE = {
 }
 
 // -- small pieces -------------------------------------------------------------------------------
-function Section({ title, count, tone, children, extra }) {
+function Section({ title, count, tone, children, extra, closed }) {
   return jsxs('section', {
-    className: 'ke-section',
+    className: closed ? 'ke-section ke-section-closed' : 'ke-section',
     style: TONE[tone] || TONE.neutral,
     children: [
       jsxs('div', {
@@ -323,7 +437,7 @@ function Section({ title, count, tone, children, extra }) {
           extra ? jsx('span', { style: { marginLeft: 'auto' }, children: extra }) : null
         ]
       }),
-      jsx('div', { className: 'ke-section-body', children })
+      closed ? null : jsx('div', { className: 'ke-section-body', children })
     ]
   })
 }
@@ -366,7 +480,136 @@ function StatusTag({ status, t }) {
 }
 
 // -- needs you ----------------------------------------------------------------------------------
-function NeedCard({ item, t, onOpen, onExplain }) {
+// Text with code in it. A ```fenced``` block, or `inline` code with a space in it (a command, a reply to
+// type), becomes a block with a Copy button; short code without spaces (a card, branch or file name) stays
+// inside the sentence. Parts: {kind: 'text' | 'inline' | 'block', text}.
+function splitCode(text) {
+  const parts = []
+  const re = /```[a-zA-Z0-9_-]*\n?([\s\S]*?)```|`([^`\n]+)`/g
+  const src = String(text || '')
+  let last = 0
+  let m
+
+  while ((m = re.exec(src)) !== null) {
+    if (m.index > last) {
+      parts.push({ kind: 'text', text: src.slice(last, m.index) })
+    }
+
+    const fenced = m[1] !== undefined
+    const code = (fenced ? m[1] : m[2]).replace(/\s+$/, '')
+
+    if (code) {
+      parts.push({ kind: fenced || /\s/.test(code.trim()) ? 'block' : 'inline', text: code.trim() })
+    }
+
+    last = re.lastIndex
+  }
+
+  if (last < src.length) {
+    parts.push({ kind: 'text', text: src.slice(last) })
+  }
+
+  return parts
+}
+
+function CmdBlock({ text, t }) {
+  const [copied, setCopied] = useState(false)
+  const copy = () => {
+    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : null
+
+    if (clip) {
+      clip.writeText(text).then(() => setCopied(true), () => setCopied(false))
+    }
+  }
+
+  return jsxs('div', {
+    className: 'ke-cmd',
+    children: [
+      jsx('code', { children: text }),
+      jsx(Button, { size: 'xs', variant: 'ghost', onClick: copy, children: t(copied ? 'ui.handoff.copied' : 'ui.handoff.copy') })
+    ]
+  })
+}
+
+// What the card asks, in full and selectable; each command in it is a block with its own Copy button.
+function NeedText({ text, t }) {
+  const parts = splitCode(text)
+
+  return jsx('div', {
+    className: 'ke-need',
+    children: parts.map((p, i) =>
+      p.kind === 'block'
+        ? jsx(CmdBlock, { text: p.text, t }, i)
+        : p.kind === 'inline'
+          ? jsx('code', { className: 'ke-code', children: p.text }, i)
+          : jsx('span', { children: p.text }, i)
+    )
+  })
+}
+
+// Cards per project, in the order the list already has: a project sits where its most urgent card was.
+function groupByBoard(items) {
+  const groups = new Map()
+
+  for (const item of items) {
+    const key = item.board || ''
+
+    if (!groups.has(key)) {
+      groups.set(key, { board: key, title: item.board_title || item.board_name || key, status: item.board_status, items: [] })
+    }
+
+    groups.get(key).items.push(item)
+  }
+
+  return Array.from(groups.values())
+}
+
+// One project's cards in a labelled box that folds; the folded projects are remembered under storeKey.
+function useFolded(storeKey) {
+  const [closed, setClosedState] = useState(() => {
+    const saved = storageGet(storeKey, [])
+    return Array.isArray(saved) ? saved : []
+  })
+  const toggle = board => {
+    const next = closed.includes(board) ? closed.filter(b => b !== board) : closed.concat([board])
+    setClosedState(next)
+    storageSet(storeKey, next)
+  }
+
+  return [closed, toggle]
+}
+
+function ProjectBox({ group, count, open, onToggle, t, children, action }) {
+  return jsxs('div', {
+    className: 'ke-project' + (open ? '' : ' ke-project-closed'),
+    children: [
+      jsxs('div', {
+        className: 'ke-project-head',
+        children: [
+          jsx(Button, {
+            variant: 'ghost',
+            size: 'xs',
+            'aria-expanded': open,
+            onClick: onToggle,
+            children: jsxs('span', {
+              className: 'ke-head-toggle',
+              children: [
+                jsx(Codicon, { name: open ? 'chevron-down' : 'chevron-right' }),
+                jsx('span', { className: 'ke-project-title', children: group.title })
+              ]
+            })
+          }),
+          jsx(StatusTag, { status: group.status, t }),
+          jsx('span', { className: 'ke-muted', children: count }),
+          action ? jsx('span', { className: 'ke-project-action', children: action }) : null
+        ]
+      }),
+      open ? jsx('div', { className: 'ke-project-body', children }) : null
+    ]
+  })
+}
+
+function NeedCard({ item, t, onOpen, onExplain, inProject }) {
   const paused = isPaused(item.board_status)
 
   if (item.kind === 'guard_held') {
@@ -384,8 +627,8 @@ function NeedCard({ item, t, onOpen, onExplain }) {
         jsxs('div', {
           className: 'ke-chips',
           children: [
-            jsx('span', { className: 'ke-chip', children: item.board_title }),
-            jsx(StatusTag, { status: item.board_status, t }),
+            inProject ? null : jsx('span', { className: 'ke-chip', children: item.board_title }),
+            inProject ? null : jsx(StatusTag, { status: item.board_status, t }),
             jsx('span', { className: 'ke-chip ke-chip-tone', children: t('ui.needs.guard') }),
             item.assignee ? jsx('span', { className: 'ke-chip', children: item.assignee }) : null,
             item.held_behind_count
@@ -393,7 +636,7 @@ function NeedCard({ item, t, onOpen, onExplain }) {
               : null
           ]
         }),
-        jsx('div', { className: 'ke-need', title: item.need, children: item.need }),
+        jsx(NeedText, { text: item.need, t }),
         jsx('div', { className: 'ke-sub', children: jsx('code', { children: item.release }) }),
         item.last_error
           ? jsx('div', { className: 'ke-sub', title: item.last_error, children: t('ui.needs.guard_error', { error: item.last_error }) })
@@ -426,15 +669,15 @@ function NeedCard({ item, t, onOpen, onExplain }) {
         jsxs('div', {
           className: 'ke-chips',
           children: [
-            jsx('span', { className: 'ke-chip', children: item.board_title }),
-            jsx(StatusTag, { status: item.board_status, t }),
+            inProject ? null : jsx('span', { className: 'ke-chip', children: item.board_title }),
+            inProject ? null : jsx(StatusTag, { status: item.board_status, t }),
             jsx('span', { className: 'ke-chip ke-chip-tone', children: t('ui.needs.exhausted') }),
             item.held_behind_count
               ? jsx('span', { className: 'ke-chip', children: plural(t, 'ui.needs.blocks', item.held_behind_count) })
               : null
           ]
         }),
-        jsx('div', { className: 'ke-need', title: item.need, children: item.need }),
+        jsx(NeedText, { text: item.need, t }),
         jsxs('div', {
           className: 'ke-card-foot',
           children: [
@@ -476,14 +719,36 @@ function NeedCard({ item, t, onOpen, onExplain }) {
       jsxs('div', {
         className: 'ke-chips',
         children: [
-          jsx('span', { className: 'ke-chip', title: item.board_title, children: item.board_title }),
-          jsx(StatusTag, { status: item.board_status, t }),
+          inProject ? null : jsx('span', { className: 'ke-chip', title: item.board_title, children: item.board_title }),
+          inProject ? null : jsx(StatusTag, { status: item.board_status, t }),
           item.held_behind_count
             ? jsx('span', { className: 'ke-chip ke-chip-tone', children: plural(t, 'ui.needs.blocks', item.held_behind_count) })
-            : null
+            : null,
+          item.route ? jsx('span', { className: 'ke-chip', title: item.route_text, children: t('ui.handoff.mark_on') }) : null
         ]
       }),
-      jsx('div', { className: 'ke-need', title: item.need, children: item.need }),
+      jsx(NeedText, { text: item.need, t }),
+      item.covers && item.covers.length
+        ? jsxs('div', {
+            className: 'ke-sub',
+            children: [
+              t('ui.needs.covers', { list: '' }),
+              item.covers.map(c =>
+                jsx(
+                  Button,
+                  {
+                    size: 'xs',
+                    variant: 'chip',
+                    title: c.task_id + ' — ' + c.title,
+                    onClick: () => onOpen({ board: item.board, task_id: c.task_id }, null),
+                    children: c.title || c.task_id
+                  },
+                  c.task_id
+                )
+              )
+            ]
+          })
+        : null,
       item.options && item.options.length
         ? jsx('div', {
             className: 'ke-options',
@@ -521,16 +786,164 @@ function NeedCard({ item, t, onOpen, onExplain }) {
   })
 }
 
+// "Explain this project's blocks": the model's account of every card of the project that waits on you.
+function StoryPanel({ board, t, onClose, onBusy }) {
+  const story = useQuery({
+    queryKey: [ID, 'story', board],
+    queryFn: () => api('/story?board=' + encodeURIComponent(board)),
+    refetchInterval: arg => {
+      const d = arg && arg.state ? arg.state.data : arg // the query (react-query 5) or its data (4)
+      return d && d.state === 'working' ? 3000 : false
+    },
+    refetchOnWindowFocus: false,
+    retry: 1
+  })
+  const data = story.data
+  const busy = !story.isError && (!data || data.state === 'working')
+  let body
+
+  useEffect(() => {
+    if (onBusy) {
+      onBusy(busy)
+    }
+  }, [busy])
+
+  if (story.isError || (data && data.state === 'error')) {
+    body = jsx('div', { className: 'ke-sub', children: t('ui.story.error') })
+  } else if (busy) {
+    body = jsxs('div', {
+      className: 'ke-story-working',
+      role: 'status',
+      'aria-busy': true,
+      children: [
+        jsx('span', { className: 'ke-spinner', 'aria-hidden': true }),
+        jsxs('div', {
+          children: [
+            jsx('div', { children: t('ui.story.working') }),
+            jsx('div', { className: 'ke-sub', children: t('ui.story.working_hint') })
+          ]
+        })
+      ]
+    })
+  } else if (data.state === 'empty') {
+    body = jsx('div', { className: 'ke-sub', children: t('ui.needs.empty') })
+  } else {
+    body = jsxs(Fragment, {
+      children: [
+        jsx(NeedText, { text: data.text, t }),
+        jsx('div', { className: 'ke-sub', children: t('ui.story.note', { age: ageText(t, data.age_s) }) })
+      ]
+    })
+  }
+
+  return jsxs('div', {
+    className: 'ke-story',
+    children: [
+      jsxs('div', {
+        className: 'ke-story-head',
+        children: [
+          jsx('span', { className: 'ke-story-title', children: t('ui.story.title') }),
+          jsx(Button, { size: 'xs', variant: 'ghost', onClick: onClose, children: t('ui.story.close') })
+        ]
+      }),
+      body
+    ]
+  })
+}
+
 function NeedsYou({ items, t, onOpen, onExplain }) {
   const waits = items.filter(i => i.kind === 'human_wait').length
+  const [closed, toggle] = useFolded('needsClosed')
+  const [story, setStory] = useState(null) // the board whose story is open
+  const [storyBusy, setStoryBusy] = useState(false) // its story is still being written
 
   return jsx(Section, {
     title: t('ui.section.needs_you'),
     count: waits,
     tone: 'amber',
     children: items.length
-      ? items.map(item => jsx(NeedCard, { item, t, onOpen, onExplain }, item.board + '/' + item.task_id))
+      ? groupByBoard(items).map(group =>
+          jsx(
+            ProjectBox,
+            {
+              group,
+              count: plural(t, 'ui.needs.project_count', group.items.length),
+              open: !closed.includes(group.board),
+              onToggle: () => toggle(group.board),
+              t,
+              action: jsx(Button, {
+                size: 'xs',
+                variant: 'ghost',
+                'aria-pressed': story === group.board,
+                'aria-busy': story === group.board && storyBusy,
+                onClick: () => {
+                  setStory(story === group.board ? null : group.board)
+                  if (closed.includes(group.board)) toggle(group.board)
+                },
+                children: t('ui.story.button')
+              }),
+              children: [
+                story === group.board
+                  ? jsx(StoryPanel, { board: group.board, t, onClose: () => setStory(null), onBusy: setStoryBusy }, 'story')
+                  : null,
+                ...group.items.map(item =>
+                  jsx(NeedCard, { item, t, onOpen, onExplain, inProject: true }, item.board + '/' + item.task_id)
+                )
+              ]
+            },
+            group.board
+          )
+        )
       : jsx(Empty, { text: t('ui.needs.empty') })
+  })
+}
+
+// Waits answered and handed off to an interactive session: how long each waits there, and whether it was picked up.
+function HandoffCard({ item, t, onOpen }) {
+  const h = item.handoff
+  const late = !h.received && h.alerted
+
+  return jsxs('div', {
+    className: 'ke-card',
+    style: late ? TONE.red : h.received ? TONE.green : TONE.amber,
+    children: [
+      jsxs('div', {
+        className: 'ke-card-top',
+        children: [
+          jsx('span', { className: 'ke-card-title', title: item.title, children: item.title || item.board_title }),
+          jsx('span', { className: 'ke-muted', children: t('ui.handoff.since', { age: h.age_text || ageText(t, h.age_s) }) })
+        ]
+      }),
+      jsxs('div', {
+        className: 'ke-chips',
+        children: [
+          jsx('span', { className: 'ke-chip', title: item.board_title, children: item.board_title }),
+          h.target ? jsx('span', { className: 'ke-chip', children: t('ui.handoff.to', { target: h.target }) }) : null,
+          jsx('span', { className: h.received ? 'ke-chip' : 'ke-chip ke-chip-tone', children: h.received_text })
+        ]
+      }),
+      jsx(NeedText, { text: h.reason_text, t }),
+      jsx('div', {
+        className: 'ke-card-foot',
+        children: jsx('span', {
+          className: 'ke-card-actions',
+          children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => onOpen(item, null), children: t('ui.needs.details') })
+        })
+      })
+    ]
+  })
+}
+
+function Handoffs({ items, t, onOpen }) {
+  if (!items.length) {
+    return null
+  }
+
+  return jsx(Section, {
+    title: t('ui.section.handoffs'),
+    count: items.length,
+    tone: items.some(i => !i.handoff.received && i.handoff.alerted) ? 'red' : 'amber',
+    children: items.map(item => jsx(HandoffCard, { item, t, onOpen }, item.board + '/' + item.task_id))
   })
 }
 
@@ -696,12 +1109,35 @@ function RunField({ label, children }) {
 }
 
 function Running({ rows, t }) {
+  const [closed, toggle] = useFolded('runClosed')
+  const groups = groupByBoard(rows)
+
   return jsx(Section, {
     title: t('ui.section.running'),
     count: rows.length,
     tone: 'green',
     children: rows.length
-      ? jsx('div', {
+      ? groups.map(group =>
+          jsx(
+            ProjectBox,
+            {
+              group,
+              count: plural(t, 'ui.running.project_count', group.items.length),
+              open: !closed.includes(group.board),
+              onToggle: () => toggle(group.board),
+              t,
+              children: jsx(RunCards, { rows: group.items, t })
+            },
+            group.board
+          )
+        )
+      : jsx(Empty, { text: t('ui.running.empty') })
+  })
+}
+
+// The running cards of one project (the box above already names the project).
+function RunCards({ rows, t }) {
+  return jsx('div', {
           className: 'ke-runs',
           children: rows.map(r => {
             const now = r.current_task || { text: r.last_activity.text, ai: false, age_s: null }
@@ -711,6 +1147,7 @@ function Running({ rows, t }) {
               {
                 className: 'ke-run',
                 children: [
+                  jsx('span', { className: 'ke-arc', 'aria-hidden': true }),
                   jsxs('div', {
                     className: 'ke-run-title',
                     children: [jsx('span', { className: 'ke-dot ke-dot-green' }), jsx('span', { children: r.title })]
@@ -719,10 +1156,6 @@ function Running({ rows, t }) {
                     className: 'ke-run-fields',
                     children: [
                       jsx(RunField, { label: t('ui.running.profile'), children: r.profile || '—' }),
-                      jsx(RunField, {
-                        label: t('ui.running.board'),
-                        children: [r.board_name, jsx(StatusTag, { status: r.board_status, t }, 'status')]
-                      }),
                       jsx(RunField, { label: t('ui.running.since'), children: ageText(t, r.since_s) })
                     ]
                   }),
@@ -748,8 +1181,6 @@ function Running({ rows, t }) {
             )
           })
         })
-      : jsx(Empty, { text: t('ui.running.empty') })
-  })
 }
 
 // -- coordinator timeline -----------------------------------------------------------------------
@@ -994,7 +1425,7 @@ function Comments({ list, t }) {
   })
 }
 
-const RESULT_TONE = { resolved: 'green', noted: 'amber', ambiguous: 'amber', changed: 'red', not_found: 'red', error: 'red' }
+const RESULT_TONE = { resolved: 'green', handed_off: 'amber', noted: 'amber', ambiguous: 'amber', changed: 'red', not_found: 'red', error: 'red' }
 
 function Drawer({ target, t, onClose }) {
   const queryClient = useQueryClient()
@@ -1008,6 +1439,7 @@ function Drawer({ target, t, onClose }) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [result, setResult] = useState(null)
+  const [copied, setCopied] = useState(false)
 
   // Escape is handled on the drawer itself (focused when it opens), never on the window: an Escape that
   // closes the palette or a popover over the page must not also close the drawer.
@@ -1030,14 +1462,40 @@ function Drawer({ target, t, onClose }) {
   const human = item && item.kind === 'human_wait'
   const canSend = human && !sending && (choice || text.trim())
 
-  const send = () => {
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: [ID, 'overview'] })
+    queryClient.invalidateQueries({ queryKey: [ID, 'count'] })
+    queryClient.invalidateQueries({ queryKey: [ID, 'item', target.board, target.task_id] })
+  }
+
+  // "run outside a worker": the next answer hands the card off instead of unblocking it
+  const toggleOutside = () => {
+    api('/outside', { method: 'POST', body: { board: item.board, task_id: item.task_id, on: !item.outside_marked } })
+      .then(refresh)
+      .catch(error => setResult({ result: 'error', message: t('ui.answer.failed', { error: String((error && error.message) || error) }) }))
+  }
+
+  const copyInstruction = () => {
+    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : null
+
+    if (clip && result && result.instruction) {
+      clip.writeText(result.instruction).then(() => setCopied(true), () => setCopied(false))
+    }
+  }
+
+  const send = force => {
     if (!canSend) {
       return
     }
 
     setSending(true)
     setResult(null)
+    setCopied(false)
     const body = { board: item.board, task_id: item.task_id, version: item.version }
+
+    if (force === true) {
+      body.force_worker = true
+    }
 
     if (choice) {
       body.option = choice
@@ -1119,11 +1577,32 @@ function Drawer({ target, t, onClose }) {
               ]
             })
           : null,
+        human && item.covered_by
+          ? jsx('div', {
+              className: 'ke-result',
+              style: TONE.neutral,
+              children: t('ui.drawer.covered_by', { card: item.covered_by.task_id, title: item.covered_by.title })
+            })
+          : null,
         human
           ? jsxs('div', {
               style: { display: 'flex', flexDirection: 'column', gap: 6 },
               children: [
                 jsx('div', { className: 'ke-label', children: t('ui.drawer.reply') }),
+                item.route && !item.handoff
+                  ? jsx('div', { className: 'ke-result', style: TONE.amber, children: t('ui.handoff.route', { reason: item.route_text }) })
+                  : null,
+                item.handoff
+                  ? jsx('div', {
+                      className: 'ke-result',
+                      style: item.handoff.received ? TONE.green : TONE.amber,
+                      children: [
+                        t('ui.handoff.since', { age: item.handoff.age_text }),
+                        item.handoff.target ? t('ui.handoff.to', { target: item.handoff.target }) : null,
+                        item.handoff.received_text
+                      ].filter(Boolean).join(' · ')
+                    })
+                  : null,
                 jsx(Textarea, {
                   rows: 4,
                   value: text,
@@ -1141,24 +1620,51 @@ function Drawer({ target, t, onClose }) {
                   },
                   onKeyDown: event => {
                     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                      send()
+                      send(false)
                     }
                   }
                 }),
                 jsxs('div', {
-                  style: { display: 'flex', justifyContent: 'flex-end', gap: 8 },
+                  style: { display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' },
                   children: [
+                    jsx(Button, {
+                      variant: 'ghost',
+                      size: 'sm',
+                      onClick: toggleOutside,
+                      children: item.outside_marked ? t('ui.handoff.mark_off') : t('ui.handoff.mark_on')
+                    }),
+                    item.route
+                      ? jsx(Button, { variant: 'ghost', size: 'sm', disabled: !canSend, onClick: () => send(true), children: t('ui.handoff.force') })
+                      : null,
                     jsx(Button, { variant: 'ghost', size: 'sm', onClick: onClose, children: t('ui.drawer.close') }),
                     jsx(Button, {
                       size: 'sm',
                       disabled: !canSend,
-                      onClick: send,
+                      onClick: () => send(false),
                       children: sending ? t('ui.drawer.sending') : t('ui.drawer.send')
                     })
                   ]
                 }),
                 result
                   ? jsx('div', { className: 'ke-result', style: TONE[RESULT_TONE[result.result] || 'neutral'], children: result.message })
+                  : null,
+                result && result.result === 'handed_off' && result.instruction
+                  ? jsxs('div', {
+                      style: { display: 'flex', flexDirection: 'column', gap: 6 },
+                      children: [
+                        jsx('div', { className: 'ke-sub', children: t('ui.handoff.sent', { reason: item.route_text || '' }) }),
+                        jsx(Textarea, { rows: 6, readOnly: true, value: result.instruction }),
+                        jsx('div', {
+                          style: { display: 'flex', justifyContent: 'flex-end' },
+                          children: jsx(Button, {
+                            size: 'sm',
+                            variant: 'ghost',
+                            onClick: copyInstruction,
+                            children: copied ? t('ui.handoff.copied') : t('ui.handoff.copy')
+                          })
+                        })
+                      ]
+                    })
                   : null
               ]
             })
@@ -1221,17 +1727,17 @@ function Drawer({ target, t, onClose }) {
 }
 
 // -- the page -----------------------------------------------------------------------------------
-function BoardFilter({ boards, names, statuses, value, onChange, t }) {
+function BoardFilter({ boards, names, statuses, value, onChange, t, allLabel }) {
   return jsx(Select, {
     value,
     onValueChange: onChange,
     children: [
-      jsx(SelectTrigger, { style: { minWidth: 170 }, 'aria-label': t('ui.filter.all'), children: jsx(SelectValue, {}) }, 'trigger'),
+      jsx(SelectTrigger, { style: { minWidth: 170 }, 'aria-label': allLabel || t('ui.filter.all'), children: jsx(SelectValue, {}) }, 'trigger'),
       jsx(
         SelectContent,
         {
           children: [
-            jsx(SelectItem, { value: 'all', children: t('ui.filter.all') }, 'all'),
+            jsx(SelectItem, { value: 'all', children: allLabel || t('ui.filter.all') }, 'all'),
             ...boards.map(b =>
               jsx(
                 SelectItem,
@@ -1252,20 +1758,590 @@ function BoardFilter({ boards, names, statuses, value, onChange, t }) {
   })
 }
 
+// -- project map ---------------------------------------------------------------------------------
+// One board's cards as a flow (GET /graph): lanes by agent, columns by dependency level ("By profile")
+// or by period ("Timeline"). The server decides everything; this only turns lanes and columns into
+// pixels. Pan and zoom write the transform directly, so they never re-render the cards.
+const MAP = {
+  H: 520,
+  CARD_W: 200,
+  CARD_H: 64,
+  COL_W: 240,
+  ROW_H: 76,
+  LANE_W: 110,
+  HEAD_H: 44,
+  LANE_PAD: 10,
+  END_W: 150,
+  Z_MIN: 0.15,
+  Z_MAX: 1.5,
+  Z_START: 0.6,
+  DRAG_PX: 4
+}
+const MAP_STATUSES = ['todo', 'ready', 'running', 'review', 'blocked', 'triage', 'done']
+const MAP_MODES = ['profile', 'timeline']
+
+function mapStatus(t, status) {
+  return MAP_STATUSES.includes(status) ? t('ui.map.status.' + status) : String(status || '')
+}
+
+function mapTone(node) {
+  if (node.needs_you) return 'var(--ui-yellow)'
+  if (node.status === 'running' || node.status === 'review') return 'var(--ui-green)'
+  if (node.status === 'blocked' || node.status === 'triage') return 'var(--ui-red)'
+  return 'var(--ui-stroke-secondary)'
+}
+
+function clampZoom(z) {
+  return Math.min(MAP.Z_MAX, Math.max(MAP.Z_MIN, z))
+}
+
+function mapCurve(a, b) {
+  if (a.x === b.x) {
+    const x = a.x + MAP.CARD_W / 2
+    const down = b.y > a.y
+    return 'M' + x + ' ' + (down ? a.y + MAP.CARD_H : a.y) + ' L' + x + ' ' + (down ? b.y : b.y + MAP.CARD_H)
+  }
+  const x1 = a.x + MAP.CARD_W
+  const y1 = a.y + MAP.CARD_H / 2
+  const x2 = b.x
+  const y2 = b.y + MAP.CARD_H / 2
+  const m = Math.max(30, Math.abs(x2 - x1) / 2)
+  return 'M' + x1 + ' ' + y1 + ' C' + (x1 + m) + ' ' + y1 + ', ' + (x2 - m) + ' ' + y2 + ', ' + x2 + ' ' + y2
+}
+
+function mapBox(points) {
+  if (!points.length) return null
+  return {
+    x0: Math.min(...points.map(p => p.x)),
+    y0: Math.min(...points.map(p => p.y)),
+    x1: Math.max(...points.map(p => p.x)) + MAP.CARD_W,
+    y1: Math.max(...points.map(p => p.y)) + MAP.CARD_H
+  }
+}
+
+// Positions of every card, link, lane and column header for one mode.
+function mapLayout(data, mode) {
+  const nodes = data.nodes || []
+  const timeline = mode === 'timeline'
+  const keys = timeline ? (data.buckets || []).map(b => b.key).concat(['now', 'next']) : []
+  const colOf = n => (timeline ? Math.max(0, keys.indexOf(n.bucket)) : n.level || 0)
+  const cols = timeline ? keys.length : nodes.reduce((m, n) => Math.max(m, (n.level || 0) + 1), 1)
+  const lanes = (data.profiles || []).slice()
+  nodes.forEach(n => {
+    if (!lanes.includes(n.assignee || '')) lanes.push(n.assignee || '')
+  })
+  const cellKey = (lane, col) => lane + '\u0000' + col
+  const cells = {}
+  nodes.forEach(n => {
+    const k = cellKey(n.assignee || '', colOf(n))
+    ;(cells[k] = cells[k] || []).push(n)
+  })
+  const byCreated = (a, b) => (a.created_at || 0) - (b.created_at || 0)
+  const order = timeline ? (a, b) => (a.level || 0) - (b.level || 0) || byCreated(a, b) : byCreated
+  Object.values(cells).forEach(list => list.sort(order))
+
+  const top = timeline ? MAP.HEAD_H : MAP.LANE_PAD
+  const pos = {}
+  const laneRows = []
+  let y = top
+  lanes.forEach(name => {
+    let rows = 1
+    for (let c = 0; c < cols; c++) rows = Math.max(rows, (cells[cellKey(name, c)] || []).length)
+    const h = rows * MAP.ROW_H + 2 * MAP.LANE_PAD
+    for (let c = 0; c < cols; c++) {
+      ;(cells[cellKey(name, c)] || []).forEach((n, i) => {
+        pos[n.id] = { x: MAP.LANE_W + c * MAP.COL_W, y: y + MAP.LANE_PAD + i * MAP.ROW_H }
+      })
+    }
+    laneRows.push({ name, y, h })
+    y += h
+  })
+
+  const endX = MAP.LANE_W + cols * MAP.COL_W
+  const width = endX + MAP.END_W + 40
+  const height = y + MAP.LANE_PAD
+  const labels = {}
+  ;(data.buckets || []).forEach(b => {
+    labels[b.key] = b.label
+  })
+  return {
+    cards: nodes.map(n => ({ node: n, x: pos[n.id].x, y: pos[n.id].y })),
+    edges: (data.edges || [])
+      .filter(e => pos[e.from] && pos[e.to])
+      .map(e => ({ from: e.from, to: e.to, d: mapCurve(pos[e.from], pos[e.to]) })),
+    lanes: laneRows,
+    heads: keys.map((key, c) => ({ key, label: labels[key] || '', x: MAP.LANE_W + c * MAP.COL_W })),
+    top,
+    endX,
+    width,
+    height,
+    openBox: mapBox(nodes.filter(n => n.status !== 'done').map(n => pos[n.id])),
+    endBox: { x0: Math.max(0, endX - MAP.COL_W), y0: top, x1: endX + MAP.END_W, y1: Math.max(height, top + MAP.CARD_H) },
+    allBox: { x0: 0, y0: 0, x1: width, y1: height }
+  }
+}
+
+function useInView(ref) {
+  const [seen, setSeen] = useState(false)
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setSeen(true)
+      return undefined
+    }
+    const io = new IntersectionObserver(entries => setSeen(entries.some(e => e.isIntersecting)))
+    io.observe(el)
+    return () => io.disconnect()
+  }, [ref])
+
+  return seen
+}
+
+function useGraph(board, active) {
+  return useQuery({
+    queryKey: [ID, 'graph', board],
+    queryFn: () => api('/graph?board=' + encodeURIComponent(board)),
+    enabled: !!board,
+    refetchInterval: active ? POLL_MS : false,
+    staleTime: POLL_MS / 2,
+    retry: 1
+  })
+}
+
+function mapTag(t, n) {
+  const cuts = [
+    n.before > 0 ? t('ui.map.before', { n: n.before }) : null,
+    n.after > 0 ? t('ui.map.after', { n: n.after }) : null
+  ].filter(Boolean)
+  if (n.needs_you) return { tag: t('ui.section.needs_you'), extra: cuts.join(' · ') }
+  return { tag: cuts.length ? cuts.join(' · ') : n.assignee || t('ui.map.no_agent'), extra: '' }
+}
+
+const MapCards = memo(function MapCards({ layout, hot, related, t, onPick, onHot }) {
+  const card = ({ node: n, x, y }) => {
+    const { tag, extra } = mapTag(t, n)
+    const moving = n.status === 'running' || n.status === 'review'
+    const cls = ['ke-map-card', n.status === 'done' ? 'ke-map-done' : '', n.needs_you ? 'ke-map-you' : '',
+      hot && !related.has(n.id) ? 'ke-map-dim' : ''].filter(Boolean).join(' ')
+    return jsxs(
+      'button',
+      {
+        type: 'button',
+        className: cls,
+        style: { left: x, top: y, '--ke-tone': mapTone(n) },
+        title: extra ? n.title + ' (' + extra + ')' : n.title,
+        'aria-label': [n.title, mapStatus(t, n.status), n.assignee || t('ui.map.no_agent')].join(', '),
+        onClick: () => onPick(n),
+        onMouseEnter: () => onHot(n.id),
+        onMouseLeave: () => onHot(null),
+        onFocus: () => onHot(n.id),
+        onBlur: () => onHot(null),
+        children: [
+          jsx('span', { className: 'ke-map-title', children: n.title }),
+          jsxs('span', {
+            className: 'ke-map-meta',
+            children: [
+              jsxs('span', { children: [moving ? jsx('i', { className: 'ke-map-pulse' }) : null, mapStatus(t, n.status)] }),
+              jsx('span', { children: tag })
+            ]
+          })
+        ]
+      },
+      n.id
+    )
+  }
+
+  return jsxs(Fragment, {
+    children: [
+      ...layout.lanes.map(l =>
+        jsxs(
+          Fragment,
+          {
+            children: [
+              jsx('div', { className: 'ke-map-lane', style: { top: l.y, height: l.h, width: layout.width } }),
+              jsx('div', {
+                className: 'ke-map-lane-name',
+                style: { top: l.y + l.h / 2 - 9 },
+                title: l.name || t('ui.map.no_agent'),
+                children: l.name || t('ui.map.no_agent')
+              })
+            ]
+          },
+          'lane-' + l.name
+        )
+      ),
+      ...layout.heads.map(h =>
+        jsx(
+          'div',
+          {
+            className: 'ke-map-head',
+            style: { left: h.x },
+            children: h.key === 'now' ? t('ui.map.now') : h.key === 'next' ? t('ui.map.next') : h.label
+          },
+          'head-' + h.key
+        )
+      ),
+      jsx(
+        'div',
+        {
+          className: 'ke-map-end',
+          style: { left: layout.endX, top: layout.top, height: Math.max(MAP.CARD_H, layout.height - layout.top - MAP.LANE_PAD) },
+          children: t('ui.map.end_known')
+        },
+        'end'
+      ),
+      jsx(
+        'svg',
+        {
+          className: 'ke-map-svg',
+          width: layout.width,
+          height: layout.height,
+          'aria-hidden': true,
+          children: layout.edges.map(e => {
+            const on = hot && (e.from === hot || e.to === hot)
+            return jsx('path', { d: e.d, className: on ? 'ke-hot' : hot ? 'ke-map-dim' : undefined }, e.from + '>' + e.to)
+          })
+        },
+        'links'
+      ),
+      ...layout.cards.map(card)
+    ]
+  })
+})
+
+function MapCardPanel({ board, taskId, t, onPick, onClose }) {
+  const q = useQuery({
+    queryKey: [ID, 'card', board, taskId],
+    queryFn: () => api('/card?board=' + encodeURIComponent(board) + '&task_id=' + encodeURIComponent(taskId)),
+    retry: false
+  })
+  const d = q.data
+  const when = s => (s ? new Date(s * 1000).toLocaleString() : '')
+  const links = (label, list) =>
+    list && list.length
+      ? [
+          jsx('div', { className: 'ke-label', children: label }, label),
+          ...list.map(c =>
+            jsx('button', { type: 'button', className: 'ke-map-link', onClick: () => onPick(c.id), children: c.short }, label + c.id)
+          )
+        ]
+      : []
+  let body
+  if (q.isError) {
+    body = [jsx('div', { className: 'ke-muted', children: t('ui.map.panel.gone') }, 'gone')]
+  } else if (!d) {
+    body = [jsx('div', { className: 'ke-muted', children: t('ui.loading') }, 'loading')]
+  } else {
+    body = [
+      jsx('div', { className: 'ke-map-panel-title', children: d.title }, 'title'),
+      jsx('div', { className: 'ke-sub', children: [mapStatus(t, d.status), d.assignee || t('ui.map.no_agent')].join(' · ') }, 'sub'),
+      d.created_at ? jsx('div', { className: 'ke-sub', children: t('ui.map.panel.created') + ': ' + when(d.created_at) }, 'created') : null,
+      d.completed_at
+        ? jsx('div', { className: 'ke-sub', children: t('ui.map.panel.completed') + ': ' + when(d.completed_at) }, 'completed')
+        : null,
+      d.summary ? jsx('div', { children: d.summary }, 'summary') : null,
+      ...links(t('ui.map.panel.depends'), d.parents),
+      ...links(t('ui.map.panel.releases'), d.children)
+    ]
+  }
+
+  return jsxs('div', {
+    className: 'ke-map-panel',
+    role: 'dialog',
+    'aria-label': d ? d.title : t('ui.map.title'),
+    children: [
+      jsx(
+        'div',
+        {
+          style: { display: 'flex', justifyContent: 'flex-end' },
+          children: jsx(Button, {
+            variant: 'ghost',
+            size: 'icon-xs',
+            title: t('ui.map.panel.close'),
+            'aria-label': t('ui.map.panel.close'),
+            onClick: onClose,
+            children: jsx(Codicon, { name: 'close' })
+          })
+        },
+        'close'
+      ),
+      ...body
+    ]
+  })
+}
+
+function ProjectMap({ boards, names, statuses, filter, t, onOpen }) {
+  const [board, setBoardState] = useState('') // folded on load: nothing is drawn until a project is picked
+  const [open, setOpen] = useState(false)
+  const [mode, setModeState] = useState(() => (storageGet('map_mode', 'profile') === 'timeline' ? 'timeline' : 'profile'))
+  const [hot, setHot] = useState(null)
+  const [panel, setPanel] = useState(null)
+  const [vpEl, setVpEl] = useState(null) // the viewport, once drawn (an empty board has a layout but none)
+  const sectionRef = useRef(null)
+  const vpRef = useRef(null)
+  const worldRef = useRef(null)
+  const pctRef = useRef(null)
+  const view = useRef({ x: 0, y: 0, z: 1 })
+  const drag = useRef(null)
+  const moved = useRef(false)
+  const framed = useRef('')
+  const visible = useInView(sectionRef)
+  const known = !board || (boards || []).includes(board)
+
+  useEffect(() => {
+    if (!known) {
+      setBoardState('')
+      storageSet('map_board', '')
+    }
+  }, [known])
+
+  const graph = useGraph(known && open ? board : '', visible)
+  const data = graph.data && graph.data.board === board ? graph.data : null
+  const sig = data ? JSON.stringify([data.nodes, data.edges, data.buckets, data.profiles]) : ''
+  const layout = useMemo(() => (data ? mapLayout(data, mode) : null), [sig, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const related = useMemo(() => {
+    const out = new Set(hot ? [hot] : [])
+    if (hot && layout) {
+      layout.edges.forEach(e => {
+        if (e.from === hot) out.add(e.to)
+        if (e.to === hot) out.add(e.from)
+      })
+    }
+    return out
+  }, [hot, layout])
+
+  const applyView = useCallback(() => {
+    const v = view.current
+    if (worldRef.current) worldRef.current.style.transform = 'translate(' + v.x + 'px, ' + v.y + 'px) scale(' + v.z + ')'
+    if (pctRef.current) pctRef.current.textContent = Math.round(v.z * 100) + '%'
+  }, [])
+
+  const setViewport = useCallback(el => {
+    vpRef.current = el
+    setVpEl(el)
+  }, [])
+
+  const frameBox = useCallback(
+    (box, minZoom) => {
+      const el = vpRef.current
+      if (!el || !box) return false
+      const w = el.clientWidth || 800
+      const fit = Math.min(w / (box.x1 - box.x0 + 60), MAP.H / (box.y1 - box.y0 + 60))
+      const z = clampZoom(minZoom === undefined ? fit : Math.max(minZoom, Math.min(1, fit)))
+      view.current = { z, x: w / 2 - ((box.x0 + box.x1) / 2) * z, y: MAP.H / 2 - ((box.y0 + box.y1) / 2) * z }
+      applyView()
+      return true
+    },
+    [applyView]
+  )
+
+  const zoomAt = useCallback(
+    (factor, cx, cy) => {
+      const v = view.current
+      const z = clampZoom(v.z * factor)
+      view.current = { z, x: cx - ((cx - v.x) * z) / v.z, y: cy - ((cy - v.y) * z) / v.z }
+      applyView()
+    },
+    [applyView]
+  )
+
+  // frame once per project and mode; a refresh keeps the user's position
+  useEffect(() => {
+    if (!layout) return
+    const key = board + '/' + mode
+    if (framed.current !== key && frameBox(layout.openBox || layout.endBox, MAP.Z_START)) {
+      framed.current = key
+    } else {
+      applyView()
+    }
+  }, [layout, board, mode, vpEl, frameBox, applyView])
+
+  // Ctrl + wheel zooms; the wheel alone keeps scrolling the page
+  useEffect(() => {
+    const el = vpEl
+    if (!el) return undefined
+    const onWheel = e => {
+      if (!e.ctrlKey) return
+      e.preventDefault()
+      const r = el.getBoundingClientRect()
+      zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [vpEl, zoomAt])
+
+  const setBoard = value => {
+    const next = value === 'all' ? '' : value
+    setBoardState(next)
+    setOpen(true)
+    setPanel(null)
+    setHot(null)
+  }
+  const setMode = value => {
+    setModeState(value)
+    storageSet('map_mode', value)
+    setPanel(null)
+  }
+  const pick = n => {
+    if (moved.current) return
+    if (n.needs_you) {
+      onOpen({ board, task_id: n.id }, null)
+    } else {
+      setPanel(n.id)
+    }
+  }
+  const onPointerDown = e => {
+    if (e.button !== 0 || (e.target.closest && e.target.closest('.ke-map-zoom, .ke-map-panel'))) return
+    drag.current = { x: e.clientX, y: e.clientY, vx: view.current.x, vy: view.current.y, id: e.pointerId }
+    moved.current = false
+  }
+  const onPointerMove = e => {
+    const d = drag.current
+    if (!d) return
+    const dx = e.clientX - d.x
+    const dy = e.clientY - d.y
+    if (!moved.current && Math.hypot(dx, dy) > MAP.DRAG_PX) {
+      moved.current = true
+      try {
+        vpRef.current.setPointerCapture(d.id)
+      } catch (err) {
+        // a pointer that already ended cannot be captured; the drag still works without it
+      }
+      vpRef.current.classList.add('ke-dragging')
+    }
+    if (moved.current) {
+      view.current = { ...view.current, x: d.vx + dx, y: d.vy + dy }
+      applyView()
+    }
+  }
+  const onPointerUp = () => {
+    drag.current = null
+    if (vpRef.current) vpRef.current.classList.remove('ke-dragging')
+  }
+
+  const bar = jsxs('span', {
+    className: 'ke-map-bar',
+    children: [
+      jsx(BoardFilter, {
+        boards: boards || [],
+        names,
+        statuses,
+        value: board || 'all',
+        allLabel: t('ui.map.select'),
+        onChange: setBoard,
+        t
+      }),
+      ...MAP_MODES.map(m =>
+        jsx(
+          'button',
+          { type: 'button', className: 'ke-chip-btn', 'aria-pressed': mode === m, onClick: () => setMode(m), children: t('ui.map.mode.' + m) },
+          m
+        )
+      ),
+      jsx(Button, {
+        variant: 'ghost',
+        size: 'xs',
+        'aria-expanded': open,
+        title: t(open ? 'ui.map.fold' : 'ui.map.unfold'),
+        'aria-label': t(open ? 'ui.map.fold' : 'ui.map.unfold'),
+        onClick: () => setOpen(!open),
+        children: jsx(Codicon, { name: open ? 'chevron-up' : 'chevron-down' })
+      })
+    ]
+  })
+
+  let body
+  if (!board) {
+    body = jsx('div', { className: 'ke-map-invite', children: t('ui.map.invite') })
+  } else if (!data && graph.isError) {
+    body = jsx('div', { className: 'ke-map-invite', children: t('ui.offline') })
+  } else if (!data) {
+    body = jsx('div', { className: 'ke-map-invite', children: t('ui.loading') })
+  } else if (!data.total) {
+    body = jsx('div', { className: 'ke-map-invite', children: t('ui.map.empty') })
+  } else {
+    const notes = [
+      data.total > data.shown ? t('ui.map.showing', { shown: data.shown, total: data.total }) : null,
+      graph.isError ? t('ui.offline') : null
+    ].filter(Boolean)
+    body = jsxs('div', {
+      ref: setViewport,
+      className: 'ke-map-vp',
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel: onPointerUp,
+      children: [
+        jsx('div', {
+          ref: worldRef,
+          className: 'ke-map-world',
+          style: { width: layout.width, height: layout.height },
+          children: jsx(MapCards, { layout, hot, related, t, onPick: pick, onHot: setHot })
+        }),
+        notes.length ? jsx('div', { className: 'ke-map-note', children: notes.join(' · ') }) : null,
+        jsxs('div', {
+          className: 'ke-map-zoom',
+          children: [
+            jsx(Button, {
+              variant: 'ghost',
+              size: 'xs',
+              title: t('ui.map.zoom_out'),
+              'aria-label': t('ui.map.zoom_out'),
+              onClick: () => zoomAt(1 / 1.2, (vpRef.current.clientWidth || 800) / 2, MAP.H / 2),
+              children: '−'
+            }),
+            jsx('span', { ref: pctRef, className: 'ke-map-pct' }),
+            jsx(Button, {
+              variant: 'ghost',
+              size: 'xs',
+              title: t('ui.map.zoom_in'),
+              'aria-label': t('ui.map.zoom_in'),
+              onClick: () => zoomAt(1.2, (vpRef.current.clientWidth || 800) / 2, MAP.H / 2),
+              children: '+'
+            }),
+            jsx(Button, { variant: 'ghost', size: 'xs', onClick: () => frameBox(layout.allBox), children: t('ui.map.zoom_fit') })
+          ]
+        }),
+        panel
+          ? jsx(
+              MapCardPanel,
+              { board, taskId: panel, t, onPick: setPanel, onClose: () => setPanel(null) },
+              panel
+            )
+          : null
+      ]
+    })
+  }
+
+  return jsx('div', {
+    ref: sectionRef,
+    children: jsx(Section, { title: t('ui.map.title'), extra: bar, closed: !open, children: body })
+  })
+}
+
 function EmpoweredPage() {
   const infraRef = useRef(null)
   const t = useStrings()
+  const version = useVersion()
   const now = useClock()
   const [board, setBoardState] = useState(() => storageGet('board', 'all'))
   const [open, setOpen] = useState(null)
   const [projectsOpen, setProjectsOpen] = useState(false)
   const [chain, setChain] = useState(null)
+  const [tab, setTabState] = useState(() => (storageGet('tab', 'main') === 'flow' ? 'flow' : 'main'))
   const overview = useOverview(board, POLL_MS)
   const data = overview.data
 
   const setBoard = value => {
     setBoardState(value)
     storageSet('board', value)
+  }
+
+  const setTab = value => {
+    setTabState(value)
+    storageSet('tab', value)
   }
 
   useEffect(() => {
@@ -1294,7 +2370,8 @@ function EmpoweredPage() {
         children: [
           jsx('span', { className: 'ke-brand-name', children: BRAND }),
           jsx('span', { className: 'ke-faint', children: '·' }),
-          jsx('span', { className: 'ke-brand-sub', children: t('ui.subtitle') })
+          jsx('span', { className: 'ke-brand-sub', children: t('ui.subtitle') }),
+          version ? jsx('span', { className: 'ke-faint', title: t('ui.version'), children: 'v' + version }) : null
         ]
       }),
       jsxs('div', {
@@ -1357,9 +2434,28 @@ function EmpoweredPage() {
     })
   } else {
     const m = data.metrics || {}
-    content = jsxs(Fragment, {
+    const tabs = jsx('div', {
+      className: 'ke-tabs',
+      role: 'tablist',
+      children: [
+        ['main', t('ui.tab.main')],
+        ['flow', t('ui.tab.flow')]
+      ].map(([key, label]) =>
+        jsx('button', { type: 'button', role: 'tab', className: 'ke-tab', 'aria-selected': tab === key, onClick: () => setTab(key), children: label }, key)
+      )
+    })
+    content = tab === 'flow'
+      ? jsxs(Fragment, {
+          children: [
+            projectsOpen ? jsx(Projects, { boards: boardsStatus, t, onClose: () => setProjectsOpen(false) }) : null,
+            tabs,
+            jsx(FlowTab, { board, t })
+          ]
+        })
+      : jsxs(Fragment, {
       children: [
         projectsOpen ? jsx(Projects, { boards: boardsStatus, t, onClose: () => setProjectsOpen(false) }) : null,
+        tabs,
         jsxs('div', {
           className: 'ke-metrics',
           children: [
@@ -1378,6 +2474,7 @@ function EmpoweredPage() {
             })
           ]
         }),
+        jsx(ProjectMap, { boards: data.boards || [], names: data.board_names, statuses: statusOf, filter: board, t, onOpen }),
         jsxs('div', {
           className: 'ke-cols',
           children: [
@@ -1385,13 +2482,14 @@ function EmpoweredPage() {
               className: 'ke-col',
               children: [
                 jsx(NeedsYou, { items: data.needs_you || [], t, onOpen, onExplain: setChain }),
-                jsx(SuspendedProjects, { items: data.suspended || [], t, onOpen, onExplain: setChain }),
-                jsx(Running, { rows: data.running || [], t })
+                jsx(Handoffs, { items: data.handoffs || [], t, onOpen }),
+                jsx(SuspendedProjects, { items: data.suspended || [], t, onOpen, onExplain: setChain })
               ]
             }),
             jsxs('div', {
               className: 'ke-col',
               children: [
+                jsx(Running, { rows: data.running || [], t }),
                 chain
                   ? jsx(BlockChain, { target: chain, t, onClose: () => setChain(null) }, chain.board + '/' + chain.task_id)
                   : jsx(Timeline, { entries: data.timeline || [], t, nowS }),
@@ -1410,6 +2508,277 @@ function EmpoweredPage() {
       jsx('style', { children: CSS }),
       jsx('div', { className: 'ke-scroll', children: jsxs('div', { className: 'ke-wrap', children: [header, content] }) }),
       open ? jsx(Drawer, { target: open, t, onClose }, open.board + '/' + open.task_id + '/' + (open.option || '')) : null
+    ]
+  })
+}
+
+// -- indicators tab ------------------------------------------------------------------------------
+const FLOW_DAYS = [7, 30]
+const STATE_COLOR = {
+  queue: 'var(--ui-text-tertiary)',
+  running: 'var(--ui-green)',
+  human: 'var(--ui-yellow)',
+  dep: 'var(--ui-purple)',
+  guard: 'var(--ui-red)',
+  failure: 'color-mix(in srgb, var(--ui-red) 55%, var(--ui-text-tertiary))'
+}
+const FAILURE_COLOR = {
+  infra: 'var(--ui-red)',
+  content: 'color-mix(in srgb, var(--ui-red) 55%, var(--ui-text-tertiary))',
+  quota: 'var(--ui-yellow)',
+  rework: 'var(--ui-purple)'
+}
+const AGE_COLOR = ['var(--ui-green)', 'var(--ui-text-tertiary)', 'var(--ui-yellow)', 'var(--ui-red)',
+  'color-mix(in srgb, var(--ui-red) 55%, var(--ui-text-tertiary))']
+
+function useFlow(board, days, enabled) {
+  const q = (board && board !== 'all' ? '&board=' + encodeURIComponent(board) : '')
+  return useQuery({
+    queryKey: [ID, 'flow', board || 'all', days],
+    queryFn: () => api('/flow?days=' + days + q),
+    enabled,
+    refetchInterval: 60000,
+    staleTime: 30000,
+    retry: 1
+  })
+}
+
+function Legend({ keys, colors, label }) {
+  return jsx('div', {
+    className: 'ke-legend',
+    children: keys.map(k =>
+      jsxs('span', { children: [jsx('i', { className: 'ke-swatch', style: { background: colors[k] } }), label(k)] }, k)
+    )
+  })
+}
+
+function StackBar({ parts, colors, total, title }) {
+  const sum = total || Object.values(parts).reduce((a, b) => a + b, 0)
+  return jsx('div', {
+    className: 'ke-hbar',
+    title,
+    children: sum
+      ? Object.keys(parts)
+          .filter(k => parts[k] > 0)
+          .map(k => jsx('span', { style: { width: (100 * parts[k]) / sum + '%', background: colors[k] } }, k))
+      : null
+  })
+}
+
+function TimeChart({ rows, states, stalled, t }) {
+  const hours = s => Math.round(s / 360) / 10
+  return jsx(Section, {
+    title: t('ui.flow.time.title'),
+    children: jsxs(Fragment, {
+      children: [
+        jsx('div', { className: 'ke-muted', children: t('ui.flow.time.help') }),
+        ...rows.map(r =>
+          jsxs(
+            'div',
+            {
+              className: 'ke-hbar-row',
+              children: [
+                jsx('span', { className: 'ke-ellipsis', title: r.board_title, children: r.board_title }),
+                jsx(StackBar, {
+                  parts: r.seconds,
+                  colors: STATE_COLOR,
+                  title: states.map(s => t('ui.flow.state.' + s) + ': ' + hours(r.seconds[s]) + ' h').join(' · ')
+                }),
+                jsx('span', { className: 'ke-muted', children: '' })
+              ]
+            },
+            r.board
+          )
+        ),
+        jsx(Legend, { keys: states, colors: STATE_COLOR, label: k => t('ui.flow.state.' + k) }),
+        stalled && stalled.summed_s > 0
+          ? jsx('div', {
+              className: 'ke-muted',
+              children: t('ui.flow.time.wall', { wall: ageText(t, stalled.wall_s), summed: ageText(t, stalled.summed_s) })
+            })
+          : null
+      ]
+    })
+  })
+}
+
+function QueueChart({ rows, t }) {
+  const max = Math.max(1, ...rows.map(r => r.count))
+  return jsx(Section, {
+    title: t('ui.flow.queue.title'),
+    children: jsxs(Fragment, {
+      children: [
+        jsx('div', { className: 'ke-muted', children: t('ui.flow.queue.help') }),
+        rows.length
+          ? rows.map(r =>
+              jsxs(
+                'div',
+                {
+                  className: 'ke-hbar-row',
+                  children: [
+                    jsx('span', { className: 'ke-ellipsis', children: r.profile }),
+                    jsx(StackBar, { parts: { queue: r.count }, colors: STATE_COLOR, total: max }),
+                    jsx('span', { className: 'ke-muted', children: t('ui.flow.queue.row', { n: r.count, age: ageText(t, r.avg_wait_s) }) })
+                  ]
+                },
+                r.profile
+              )
+            )
+          : jsx(Empty, { text: t('ui.flow.queue.empty') })
+      ]
+    })
+  })
+}
+
+function Sparkline({ values }) {
+  const pts = values.map((v, i) => [i, v]).filter(p => p[1] !== null && p[1] !== undefined)
+  if (pts.length < 2) {
+    return null
+  }
+  const max = Math.max(...pts.map(p => p[1])) || 1
+  const w = 280
+  const h = 56
+  const step = values.length > 1 ? w / (values.length - 1) : w
+  const points = pts.map(p => (p[0] * step).toFixed(1) + ',' + (h - 4 - ((h - 8) * p[1]) / max).toFixed(1)).join(' ')
+  return jsx('svg', {
+    viewBox: '0 0 ' + w + ' ' + h,
+    width: '100%',
+    height: h,
+    preserveAspectRatio: 'none',
+    children: jsx('polyline', { points, fill: 'none', stroke: 'var(--ui-yellow)', strokeWidth: 2, vectorEffect: 'non-scaling-stroke' })
+  })
+}
+
+function HumanCard({ human, t }) {
+  const kpi = (value, label) =>
+    jsxs('div', { children: [jsx('div', { className: 'ke-kpi-value', children: value }), jsx('div', { className: 'ke-muted', children: label })] })
+  return jsx(Section, {
+    title: t('ui.flow.human.title'),
+    children: jsxs(Fragment, {
+      children: [
+        jsx('div', { className: 'ke-muted', children: t('ui.flow.human.help') }),
+        jsxs('div', {
+          className: 'ke-kpis',
+          children: [
+            kpi(human.answered ? ageText(t, human.avg_response_s) : '—', t('ui.flow.human.avg')),
+            kpi(String(human.reminders_per_wait || 0), t('ui.flow.human.reminders')),
+            kpi(String(human.open || 0), t('ui.flow.human.open'))
+          ]
+        }),
+        jsx(Sparkline, { values: human.per_day || [] }),
+        jsx('div', { className: 'ke-muted', children: t('ui.flow.human.trend') })
+      ]
+    })
+  })
+}
+
+function FailuresChart({ rows, types, t }) {
+  const max = Math.max(1, ...rows.map(r => r.total))
+  return jsx(Section, {
+    title: t('ui.flow.failures.title'),
+    children: jsxs(Fragment, {
+      children: [
+        jsx('div', { className: 'ke-muted', children: t('ui.flow.failures.help') }),
+        rows.length
+          ? rows.map(r =>
+              jsxs(
+                'div',
+                {
+                  className: 'ke-hbar-row',
+                  children: [
+                    jsx('span', { className: 'ke-ellipsis', children: r.profile }),
+                    jsx(StackBar, {
+                      parts: r.by_type,
+                      colors: FAILURE_COLOR,
+                      total: max,
+                      title: types.map(k => t('ui.flow.failure.' + k) + ': ' + r.by_type[k]).join(' · ')
+                    }),
+                    jsx('span', { className: 'ke-muted', children: String(r.total) })
+                  ]
+                },
+                r.profile
+              )
+            )
+          : jsx(Empty, { text: t('ui.flow.failures.empty') }),
+        rows.length ? jsx(Legend, { keys: types, colors: FAILURE_COLOR, label: k => t('ui.flow.failure.' + k) }) : null
+      ]
+    })
+  })
+}
+
+function AgingChart({ buckets, t }) {
+  const max = Math.max(1, ...buckets)
+  return jsx(Section, {
+    title: t('ui.flow.aging.title'),
+    children: jsxs(Fragment, {
+      children: [
+        jsx('div', { className: 'ke-muted', children: t('ui.flow.aging.help') }),
+        jsx('div', {
+          className: 'ke-cols-bars',
+          children: buckets.map((n, i) =>
+            jsxs(
+              'div',
+              {
+                className: 'ke-col-bar',
+                children: [
+                  jsx('span', { children: String(n) }),
+                  jsx('div', { className: 'ke-col-fill', style: { height: (80 * n) / max + '%', background: AGE_COLOR[i] } }),
+                  jsx('span', { children: t('ui.flow.aging.' + i) })
+                ]
+              },
+              i
+            )
+          )
+        })
+      ]
+    })
+  })
+}
+
+function FlowTab({ board, t }) {
+  const [days, setDaysState] = useState(() => Number(storageGet('flow_days', 7)) || 7)
+  const flow = useFlow(board, days, true)
+  const data = flow.data
+  const setDays = d => {
+    setDaysState(d)
+    storageSet('flow_days', d)
+  }
+  const bar = jsxs('div', {
+    className: 'ke-flow-bar',
+    children: [
+      jsx('span', { children: t('ui.flow.period') + ':' }),
+      ...FLOW_DAYS.map(d =>
+        jsx('button', { type: 'button', className: 'ke-chip-btn', 'aria-pressed': d === days, onClick: () => setDays(d), children: t('ui.flow.days', { n: d }) }, d)
+      )
+    ]
+  })
+  if (!data) {
+    return jsxs(Fragment, {
+      children: [bar, jsx('div', { className: flow.error ? 'ke-error' : 'ke-muted', children: flow.error ? String(flow.error.message || flow.error) : t('ui.loading') })]
+    })
+  }
+  return jsxs(Fragment, {
+    children: [
+      bar,
+      jsxs('div', {
+        className: 'ke-audit',
+        children: [jsx('span', { className: 'ke-audit-title', children: t('ui.flow.audit.title') + '.' }), (data.audit || []).join(' ')]
+      }),
+      jsxs('div', {
+        className: 'ke-flow-grid',
+        children: [
+          jsx('div', {
+            className: 'ke-flow-wide',
+            children: (data.time_by_board || []).length
+              ? jsx(TimeChart, { rows: data.time_by_board, states: data.states, stalled: data.stalled, t })
+              : jsx(Section, { title: t('ui.flow.time.title'), children: jsx(Empty, { text: t('ui.flow.empty') }) })
+          }),
+          jsx(QueueChart, { rows: data.queue || [], t }),
+          jsx(HumanCard, { human: data.human || {}, t }),
+          jsx(FailuresChart, { rows: data.failures || [], types: data.failure_types || [], t }),
+          jsx(AgingChart, { buckets: data.aging || [], t })
+        ]
+      })
     ]
   })
 }

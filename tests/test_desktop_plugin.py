@@ -135,3 +135,247 @@ def test_escape_is_handled_by_the_drawer_not_the_window():
     assert "'keydown'" not in src
     drawer = src[src.index("className: 'ke-drawer'"):][:600]
     assert "onKeyDown" in drawer and "tabIndex: -1" in drawer and "defaultPrevented" in src
+
+
+# -- project map -------------------------------------------------------------------------------
+def test_map_is_read_only_and_limited_to_its_routes():
+    src = _source()
+    assert "'/graph?board='" in src and "'/card?board='" in src
+    assert not re.search(r"method:\s*'(POST|PUT|PATCH|DELETE)'[^\n]*(graph|card)", src)
+
+
+def test_map_wheel_needs_ctrl_and_a_non_passive_listener():
+    src = _source()
+    assert "passive: false" in src and "e.ctrlKey" in src
+
+
+def test_map_polling_stops_when_hidden_or_without_a_project():
+    src = _source()
+    assert "IntersectionObserver" in src and "enabled: !!board" in src and "active ? POLL_MS : false" in src
+
+
+def test_map_pulse_respects_reduced_motion():
+    assert "prefers-reduced-motion" in _source()
+
+
+def test_every_map_string_is_in_the_catalog():
+    from ke import messages
+
+    used = {k for k in re.findall(r"'(ui\.map\.[a-z_.]+)'", _source()) if not k.endswith(".")}  # dynamic prefixes aside
+    assert used and used <= set(messages.EN)
+
+
+def test_map_frames_and_binds_the_wheel_only_once_the_viewport_exists():
+    """A board that is empty at first has a layout but no viewport: framing and the wheel wait for it."""
+    src = _source()
+    assert "if (framed.current !== key && frameBox(" in src  # marked framed only after a real framing
+    assert "[vpEl, zoomAt]" in src  # the wheel listener follows the viewport element itself
+
+
+def test_map_opens_the_existing_drawer_only_for_cards_that_need_you():
+    src = _source()
+    i = src.index("function ProjectMap(")
+    assert "needs_you" in src[i:] and "onOpen({ board" in src[i:] and "MapCardPanel" in src[i:]
+
+
+# -- running first, with the moving arc ---------------------------------------------------------
+def _main_tab() -> str:
+    src = _source()
+    return src[src.index("className: 'ke-metrics'"):src.index("// -- indicators tab")]
+
+
+def test_main_tab_order_is_metrics_then_map_then_two_columns():
+    main = _main_tab()
+    assert main.index("className: 'ke-metrics'") < main.index("jsx(ProjectMap,") < main.index("className: 'ke-cols'")
+
+
+def test_left_column_is_needs_you_and_right_column_running_coordinator_infra():
+    cols = _main_tab()[_main_tab().index("className: 'ke-cols'"):]
+    left, right = cols.split("className: 'ke-col'")[1:3]
+    assert "jsx(NeedsYou," in left and "jsx(Running," not in left
+    assert right.index("jsx(Running,") < right.index("jsx(Timeline,") < right.index("jsx(Infra,")
+
+
+def test_running_cards_carry_the_desktop_kanban_arc():
+    """The same highlight Desktop's Kanban draws around a card an agent is working: a conic arc on the border."""
+    src = _source()
+    assert "@property --ke-arc-angle" in src and "conic-gradient(" in src and "@keyframes ke-arc-spin" in src
+    run = src[src.index("function Running("):][:2500]
+    assert "className: 'ke-arc'" in run
+    assert re.search(r"prefers-reduced-motion: reduce\)\s*\{[^}]*\.ke-arc", src)
+
+
+# -- needs you, grouped by project ----------------------------------------------------------------
+def _needs_you_src() -> str:
+    src = _source()
+    return src[src.index("function NeedsYou("):src.index("// Waits answered and handed off")]
+
+
+def test_needs_you_groups_cards_in_one_container_per_project():
+    """Many cards across projects read as one list of tags: each project gets its own labelled box."""
+    body = _needs_you_src()
+    assert "groupByBoard(items)" in body and re.search(r"jsx\(\s*ProjectBox,", body)
+    box = _source()[_source().index("function ProjectBox("):][:1600]
+    assert "className: 'ke-project" in box and "ke-project-title" in box
+    assert "'ui.needs.project_count'" in body
+    src = _source()
+    assert ".ke-project {" in src and ".ke-project-head {" in src
+
+
+def test_project_boxes_fold_and_remember_it():
+    body = _needs_you_src()
+    assert "useFolded('needsClosed')" in body
+    fold = _source()[_source().index("function useFolded("):][:600]
+    assert "storageGet(storeKey" in fold and "storageSet(storeKey" in fold
+    box = _source()[_source().index("function ProjectBox("):][:1600]
+    assert "'aria-expanded'" in box
+
+
+def test_groups_keep_the_order_of_the_most_urgent_card():
+    src = _source()
+    fn = src[src.index("function groupByBoard("):][:700]
+    assert "new Map()" in fn  # insertion order: a project sits where its first (most urgent) card was
+
+
+def test_cards_inside_a_project_box_drop_the_project_chip():
+    src = _source()
+    card = src[src.index("function NeedCard("):src.index("function NeedsYou(")]
+    assert card.count("inProject ? null") >= 3  # guard, infra and human cards
+
+
+def test_card_text_can_be_selected_and_wraps_in_full():
+    src = _source()
+    need = re.search(r"\.ke-need \{([^}]*)\}", src).group(1)
+    assert "nowrap" not in need and "ellipsis" not in need
+    assert "white-space: pre-wrap" in need
+    assert re.search(r"\.ke-card \{[^}]*user-select: text", src)
+
+
+def test_commands_in_backticks_become_copyable_blocks():
+    src = _source()
+    assert "function splitCode(" in src and "function NeedText(" in src
+    text = src[src.index("function CmdBlock("):src.index("function groupByBoard(")]
+    assert "className: 'ke-cmd'" in text and "clipboard" in text and "'ui.handoff.copy'" in text
+    assert "jsx(CmdBlock," in text  # NeedText puts each command in one
+    card = src[src.index("function NeedCard("):src.index("function NeedsYou(")]
+    assert "jsx('div', { className: 'ke-need'" not in card
+    assert card.count("jsx(NeedText,") >= 3
+
+
+# -- project map: starts folded, opens on a project, can be folded again ---------------------------
+def _map_src() -> str:
+    src = _source()
+    return src[src.index("function ProjectMap("):src.index("function EmpoweredPage(")]
+
+
+def test_map_starts_without_a_project_and_loads_nothing_until_one_is_picked():
+    m = _map_src()
+    assert "useState('')" in m  # no project restored on load: the map starts folded
+    assert "useGraph(known && open ? board : ''" in m
+
+
+def test_picking_a_project_opens_the_map_and_a_button_folds_it():
+    m = _map_src()
+    assert "setOpen(true)" in m[m.index("const setBoard"):][:400]
+    assert "'aria-expanded': open" in m and "ui.map.fold" in m and "ui.map.unfold" in m
+    assert "closed: !open" in m
+    src = _source()
+    assert "function Section({ title, count, tone, children, extra, closed })" in src
+
+
+# -- running now, grouped by project ----------------------------------------------------------------
+def test_running_cards_are_grouped_in_project_boxes():
+    src = _source()
+    run = src[src.index("function Running("):src.index("// -- coordinator timeline")]
+    assert "groupByBoard(rows)" in run and re.search(r"jsx\(\s*ProjectBox,", run)
+    assert "'ui.running.project_count'" in run
+    assert "useFolded('runClosed')" in run
+    needs = src[src.index("function NeedsYou("):src.index("// Waits answered and handed off")]
+    assert re.search(r"jsx\(\s*ProjectBox,", needs)  # the same box on both sides
+
+
+# -- "Explain this project's blocks" ---------------------------------------------------------------
+def test_each_needs_you_project_box_has_the_explain_button():
+    body = _needs_you_src()
+    assert "'ui.story.button'" in body and "jsx(StoryPanel," in body
+    box = _source()[_source().index("function ProjectBox("):][:1800]
+    assert "action" in box  # the button sits in the box head
+
+
+def test_story_panel_polls_only_while_the_story_is_being_written():
+    src = _source()
+    panel = src[src.index("function StoryPanel("):][:2500]
+    assert "'/story?board='" in panel
+    assert "'working'" in panel and "refetchInterval" in panel
+    assert "jsx(NeedText," in panel  # selectable, commands copyable
+    for key in ("ui.story.title", "ui.story.working", "ui.story.error", "ui.story.close", "ui.story.note"):
+        assert "'" + key + "'" in panel
+
+
+def test_every_story_and_grouping_string_is_in_the_catalog():
+    from ke import messages
+
+    used = set(re.findall(r"'(ui\.(?:story|needs\.project_count|running\.project_count|map\.(?:un)?fold)[a-z_.]*)'", _source()))
+    keys = {k[:-len(".one")] if k.endswith(".one") else k for k in messages.EN}
+    assert used and used <= set(messages.EN) | keys
+
+
+def test_plugin_js_parses_when_node_is_available(tmp_path):
+    """The static checks above do not parse the file; a stray bracket only shows up in the app. Node, when
+    present, parses it as the ES module the Desktop loads."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    copy = tmp_path / "plugin.mjs"
+    copy.write_text(_source(), encoding="utf-8")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    r = subprocess.run([node, "--check", str(copy)], capture_output=True, text=True, timeout=60, creationflags=flags)
+    assert r.returncode == 0, r.stderr
+
+
+def test_short_code_stays_in_the_sentence_and_only_commands_get_a_copy_block(tmp_path):
+    """A story full of card names broke every sentence into copy boxes. Short code without spaces (a card,
+    branch or file name) stays inline; a fenced block, or inline code with a space (a command, a reply to
+    type), becomes a Copy block."""
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    src = _source()
+    fn = src[src.index("function splitCode("):src.index("function CmdBlock(")]
+    script = tmp_path / "split.mjs"
+    script.write_text(fn + "\nconsole.log(JSON.stringify(splitCode(process.argv[2])))\n", encoding="utf-8")
+    text = "Trate `DEPLOY-FIN` primeiro (branch `matrix-x-1`); responda `aprovo deploy`.\n```\nmake test\n```"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    r = subprocess.run([node, str(script), text], capture_output=True, text=True, timeout=60, creationflags=flags)
+    assert r.returncode == 0, r.stderr
+    parts = json.loads(r.stdout)
+    assert [(p["kind"], p["text"]) for p in parts if p["kind"] != "text"] == [
+        ("inline", "DEPLOY-FIN"), ("inline", "matrix-x-1"), ("block", "aprovo deploy"), ("block", "make test")]
+    nt = src[src.index("function NeedText("):src.index("function groupByBoard(")]
+    assert "'ke-code'" in nt and "jsx(CmdBlock," in nt
+    assert re.search(r"\.ke-code \{[^}]*user-select: all", src)
+
+
+def test_story_panel_shows_that_it_is_working_while_the_model_writes():
+    """A static line looked finished; the user clicked elsewhere. While the story is written the panel shows
+    an animated indicator announced to screen readers, a hint that it takes a while, and the button is busy."""
+    src = _source()
+    panel = src[src.index("function StoryPanel("):src.index("function NeedsYou(")]
+    assert "className: 'ke-spinner'" in panel and "role: 'status'" in panel and "'aria-busy': true" in panel
+    assert "'ui.story.working_hint'" in panel
+    needs = src[src.index("function NeedsYou("):src.index("// Waits answered and handed off")]
+    assert "'aria-busy'" in needs
+    assert re.search(r"\.ke-spinner \{[^}]*animation:", src)
+    assert re.search(r"prefers-reduced-motion: reduce\) \{[^}]*\.ke-spinner", src)
+    assert "ui.story.working_hint" in (REPO / "ke" / "messages.py").read_text(encoding="utf-8")

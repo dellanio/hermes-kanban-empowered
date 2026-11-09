@@ -151,6 +151,9 @@ def settings_for_test(tmp_path: Path, **overrides):
     from ke.settings import Settings
 
     base = Settings.from_mapping({"shared_state_dir": str(tmp_path / "state")})
+    ids = overrides.get("owner_ids") or {}
+    if "default_owner" not in overrides and "sponsor" in ids and "owner" not in ids:
+        overrides["default_owner"] = "sponsor"  # the suite's owner keeps the pre-0.4 name (see Settings)
     return dataclasses.replace(base, **overrides) if overrides else base
 
 

@@ -55,14 +55,14 @@ def test_stages_follow_spec(kanban_home, clock, tmp_path):
     _start(clock, ev)
     wt.sync(clock.now)
     row = store.latest_wait("default", tid)
-    assert row["version"] == ev.id and row["started_at"] == ev.created_at and row["owner"] == "sponsor"
+    assert row["version"] == ev.id and row["started_at"] == ev.created_at and row["owner"] == "owner"
     clock.advance(1799)
     assert wt.collect_due(clock.now) == []
     clock.advance(1)
     dues = wt.collect_due(clock.now)
     assert _stages(dues) == ["reminder1"]
     d = dues[0]
-    assert (d.board, d.task_id, d.version, d.owner, d.age_s) == ("default", tid, ev.id, "sponsor", 1800)
+    assert (d.board, d.task_id, d.version, d.owner, d.age_s) == ("default", tid, ev.id, "owner", 1800)
     assert d.ask is not None and (d.ask.need, d.ask.why, d.ask.reply) == ("a", "b", "c")
     assert d.held_behind == []
 
@@ -453,7 +453,7 @@ def test_conditions_wait_reads_tracker_rows(kanban_home, clock, tmp_path):
     with hermes_api.connect("default") as conn:
         cc = conditions.explain(conn, "default", tid, store, clock.now + 600, settings)
     w = next(c for c in cc.conditions if c.name == "wait")
-    assert w.ok is False and "sponsor" in w.text and "40 min" in w.text and "next reminder in 1 h 20 min" in w.text
+    assert w.ok is False and "owner" in w.text and "40 min" in w.text and "next reminder in 1 h 20 min" in w.text
 
 
 # -- breaker parks are not human waits (final review I-1 / M-5) ------------------

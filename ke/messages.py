@@ -70,6 +70,8 @@ EN: dict[str, str] = {
     "explain.event.one": "{n} event",
     "explain.event.many": "{n} events",
     "explain.wait.none": "no wait recorded",
+    "explain.wait.agent": "the request is addressed to the {agent} agent, not to you: nothing for you to answer",
+    "explain.wait.covered": "waits on card {card} ({title}), which cites this one: answer that card first",
     "explain.wait.active": "waiting on {owner} for {age}; next reminder in {next}",
     # status
     "status.running": "running: {n}",
@@ -112,6 +114,11 @@ EN: dict[str, str] = {
     "waits.default_word": "done",
     "waits.you": "you",
     "waits.no_reason": "(no reason given)",
+    "waits.parked.by": "Created already blocked by {actor}, without saying what it needs from you.",
+    "waits.parked.action": "Created already blocked, without saying what it needs from you.",
+    "waits.parked.reply_to": "A reply unblocks it and sends it to a {assignee} worker. Not sure what is missing? Ask whoever created it.",
+    "waits.parked.reply": "A reply unblocks it. Not sure what is missing? Ask whoever created it.",
+    "waits.parked.card": "Card: {title}",
     # inbound replies (Telegram) and the done command
     "inbound.which_item": "Which item? Start your reply with its number, from 1 to {n} (e.g. “1 — {word}”).",
     "inbound.changed": "This request has changed since that message; nothing was changed.",
@@ -219,6 +226,44 @@ EN: dict[str, str] = {
     "ui.updated": "updated {age} ago",
     "ui.offline": "Offline",
     "ui.settings": "Plugin settings",
+    "ui.version": "Installed plugin version",
+    "ui.map.title": "Project map",
+    "ui.map.select": "Select a project",
+    "ui.map.invite": "Select a project to see how its cards flow.",
+    "ui.map.fold": "Hide the map",
+    "ui.map.unfold": "Show the map",
+    "ui.running.project_count.one": "{n} card running",
+    "ui.running.project_count.many": "{n} cards running",
+    "ui.map.empty": "This project has no cards yet.",
+    "ui.map.showing": "Showing {shown} of {total} cards",
+    "ui.map.mode.profile": "By profile",
+    "ui.map.mode.timeline": "Timeline",
+    "ui.map.no_agent": "No agent",
+    "ui.map.now": "Now",
+    "ui.map.next": "Up next",
+    "ui.map.end_known": "Known end so far: new cards may appear",
+    "ui.map.before": "+{n} before",
+    "ui.map.after": "+{n} after",
+    "ui.map.zoom_in": "Zoom in",
+    "ui.map.zoom_out": "Zoom out",
+    "ui.map.zoom_fit": "Fit",
+    "ui.map.status.todo": "to do",
+    "ui.map.status.ready": "ready",
+    "ui.map.status.running": "running",
+    "ui.map.status.review": "in review",
+    "ui.map.status.blocked": "blocked",
+    "ui.map.status.triage": "in triage",
+    "ui.map.status.done": "done",
+    "ui.map.panel.created": "Created",
+    "ui.map.panel.completed": "Completed",
+    "ui.map.panel.depends": "Depends on",
+    "ui.map.panel.releases": "Releases",
+    "ui.map.panel.close": "Close",
+    "ui.map.panel.gone": "This card is no longer available.",
+    "ui.map.bucket.hour": "{month}/{day} {hour}h",
+    "ui.map.bucket.day": "{month}/{day}",
+    "ui.map.bucket.week": "wk {month}/{day}",
+    "ui.map.bucket.undated": "no date",
     "ui.loading": "Loading…",
     "ui.age.s": "{n} s",
     "ui.age.min": "{n} min",
@@ -242,10 +287,86 @@ EN: dict[str, str] = {
     "ui.incident.quiet": "No new failure for {age}.",
     "ui.incident.clears": "This incident clears by itself in {age} if nothing else fails.",
     "ui.incident.status": "now {status}",
+    "ui.tab.main": "Main",
+    "ui.tab.flow": "Indicators",
+    "ui.flow.period": "Period",
+    "ui.flow.days": "{n} days",
+    "ui.flow.audit.title": "Audit",
+    "ui.flow.audit.bottleneck": "Biggest bottleneck: {state}, {pct}% of the time cards spent stalled.",
+    "ui.flow.audit.queue": "Busiest profile: {profile}, {n} cards in its queue for {age} on average.",
+    "ui.flow.audit.unstable": "Least stable profile: {profile}, {n} failures, mostly {kind}.",
+    "ui.flow.audit.human": "Your average response to a card waiting on you: {age}.",
+    "ui.flow.audit.old": "{n} open cards are older than 3 days.",
+    "ui.flow.audit.calm": "No bottleneck in this period.",
+    "ui.flow.state.queue": "in queue",
+    "ui.flow.state.running": "running",
+    "ui.flow.state.human": "waiting on you",
+    "ui.flow.state.dep": "waiting on another card",
+    "ui.flow.state.guard": "held by a guard",
+    "ui.flow.state.failure": "parked by failures",
+    "ui.flow.time.title": "Where the time goes",
+    "ui.flow.time.help": "Time cards spent in each state, per project. The biggest stalled slice is the bottleneck.",
+    "ui.flow.queue.title": "Queue per profile",
+    "ui.flow.queue.help": "Cards waiting for each agent, and for how long on average.",
+    "ui.flow.queue.row": "{n} · {age}",
+    "ui.flow.queue.empty": "No card is waiting in a queue.",
+    "ui.flow.human.title": "Waiting on you",
+    "ui.flow.human.help": "How long cards wait for your answer.",
+    "ui.flow.human.avg": "average response",
+    "ui.flow.human.reminders": "reminders per wait",
+    "ui.flow.human.open": "open waits",
+    "ui.flow.human.trend": "average response per day",
+    "ui.flow.failures.title": "Rework and failures",
+    "ui.flow.failures.help": "Failed and repeated runs per profile, by type.",
+    "ui.flow.failures.empty": "No failure or rework in this period.",
+    "ui.flow.failure.infra": "infrastructure / sign-in",
+    "ui.flow.failure.content": "content",
+    "ui.flow.failure.quota": "quota",
+    "ui.flow.failure.rework": "returned review / loop",
+    "ui.flow.aging.title": "Age of open work",
+    "ui.flow.aging.help": "Open cards by age.",
+    "ui.flow.aging.0": "< 1 day",
+    "ui.flow.aging.1": "1–3 days",
+    "ui.flow.aging.2": "3–7 days",
+    "ui.flow.aging.3": "1–2 weeks",
+    "ui.flow.aging.4": "> 2 weeks",
+    "ui.flow.empty": "No activity in this period.",
+    "handoff.reason.marked": "it is marked to run outside a worker",
+    "handoff.reason.profile": "cards of {target} are set to never run in a worker",
+    "handoff.reason.capability": "a worker said it cannot run this card",
+    "handoff.reason.sticky": "it was already handed off once, and a worker would refuse it again",
+    "handoff.comment": "handed off to an interactive session of {target}, not unblocked: {reason}. Answer from {by}: {answer}",
+    "handoff.instruction": "[Kanban Empowered] Card {task_id} “{title}” (project {board}, assignee {target}) is blocked and a worker cannot run it: {reason}.\nOwner's answer: {answer}\nPlease do this step here, in this session. When it is done, complete the card in the kanban; if something is still missing, block it again saying what.",
+    "handoff.reply": "Not unblocked: {reason}. I passed it on to the Hermes session of this chat; the card stays blocked until the session does the step.",
+    "handoff.alert": "⏳ {board}: the card “{title}” was handed off to an interactive session {age} ago and nobody has picked it up. Open a Hermes session and ask it to run card {task_id}.",
+    "done.outside": "card {card} was not unblocked: {reason}. Do the step here and complete the card, or use --worker to unblock it for a worker anyway.",
+    "ui.timeline.handoff": "Handed off to an interactive session via {source}",
+    "ui.section.handoffs": "With an interactive session",
+    "ui.metric.handoffs": "Handed off",
+    "ui.handoff.waiting": "not picked up yet",
+    "ui.handoff.ack.comment": "picked up (comment on the card)",
+    "ui.handoff.ack.resolved": "done",
+    "ui.handoff.ack.reblocked": "blocked again",
+    "ui.handoff.since": "handed off {age} ago",
+    "ui.handoff.to": "to {target}",
+    "ui.handoff.route": "An answer here will not unblock the card: {reason}. It goes to an interactive session instead.",
+    "ui.handoff.sent": "Not unblocked: {reason}. Send the text below in a Hermes chat session so it does the step there.",
+    "ui.handoff.copy": "Copy",
+    "ui.handoff.copied": "Copied",
+    "ui.handoff.force": "Unblock for a worker anyway",
+    "ui.handoff.mark_on": "Run outside a worker",
+    "ui.handoff.mark_off": "Allow workers again",
+    "ui.handoff.empty": "Nothing handed off.",
+    "ui.flow.audit.wall": "Some card was stalled for {wall} of clock time; added card by card it would be {summed}, because stalled cards overlap.",
+    "ui.flow.time.wall": "Clock time with some card stalled: {wall} (cards added up: {summed}).",
     "ui.section.infra": "Infrastructure",
     "ui.needs.ago": "{age} ago",
     "ui.needs.blocks.one": "Blocks {n} card",
     "ui.needs.blocks.many": "Blocks {n} cards",
+    "ui.needs.project_count.one": "{n} card waiting for you",
+    "ui.needs.project_count.many": "{n} cards waiting for you",
+    "ui.needs.covers": "Unblocks along: {list}",
+    "ui.drawer.covered_by": "This card waits on {title} ({card}), which cites it. Answer that card first; this one is shown under it and sends no reminder of its own.",
     "ui.needs.details": "View details",
     "ui.chain.explain": "Explain the block",
     "ui.chain.title": "Explain the block",
@@ -258,6 +379,13 @@ EN: dict[str, str] = {
     "ui.needs.reminder_next": "First reminder in {age}",
     "ui.needs.reminder_overdue": "Reminder due now",
     "ui.needs.empty": "Nothing needs you right now.",
+    "ui.story.button": "Explain this project's blocks",
+    "ui.story.title": "What this project needs from you",
+    "ui.story.working": "Writing the explanation from the cards…",
+    "ui.story.working_hint": "This can take up to a minute. You can keep using the page; the explanation appears here when it is ready.",
+    "ui.story.error": "No model answered. Check the Hermes auxiliary model and try again in a minute.",
+    "ui.story.close": "Close",
+    "ui.story.note": "Written by the Hermes auxiliary model from the cards' text {age} ago. Check it against each card before answering.",
     "ui.needs.guard": "Stuck behind a respawn guard",
     "ui.needs.guard_text": "Hermes will not start this card: {reason}. Clear the cause, or hand it to another profile:",
     "ui.needs.guard_error": "Last error: {error}",
@@ -608,12 +736,16 @@ def reason_text(reason) -> str:
     return text if agent_text(text) else ""
 
 
-def short_action(ask, reason: str = "", title: str = "") -> str:
+def short_action(ask, reason: str = "", title: str = "", parked_by=None) -> str:
     """The request in at most two sentences, without ids.
 
     A structured ask gives its ``need``. Without one the action is the block reason when it is human
-    text, else the card title; with neither the "(no reason given)" line.
+    text, else the card title; with neither the "(no reason given)" line. A card created already blocked with
+    no reason (``parked_by`` not None: its creator, ``""`` unknown) says so instead of passing its title off
+    as a task for the owner.
     """
+    if ask is None and parked_by is not None and not reason_text(reason):
+        return t("waits.parked.by", actor=parked_by) if parked_by else t("waits.parked.action")
     raw = ask.need if ask is not None else (reason_text(reason) or str(title or "")[:_BODY_MAX])
     text = _clip_to(sentences(agent_text(raw)), _ACTION_MAX)
     return text or t("waits.no_reason")
@@ -631,9 +763,11 @@ def reply_hint(ask) -> str:
     return primary_word(ask) or t("waits.default_word")
 
 
-def _reply_line(ask) -> str:
+def _reply_line(ask, parked_by=None, assignee: str = "") -> str:
     from .asks import primary_word, reply_is_plain
 
+    if ask is None and parked_by is not None:
+        return t("waits.parked.reply_to", assignee=assignee) if assignee else t("waits.parked.reply")
     if ask is None:
         return t("waits.reply.neutral")
     if reply_is_plain(ask) and primary_word(ask):
@@ -694,7 +828,10 @@ def body_context(body, action: str = "") -> str:
     return ""
 
 
-def _context_line(ask, body="", action: str = "") -> str:
+def _context_line(ask, body="", action: str = "", parked_title=None) -> str:
+    if ask is None and parked_title is not None:
+        title = " ".join(agent_text(parked_title).split())
+        return _clip_to(t("waits.parked.card", title=title), _CONTEXT_MAX) if title else ""
     if ask is None:
         return body_context(body, action)
     if ask.next_step and agent_text(ask.next_step):
@@ -712,7 +849,10 @@ def _wait_item(due, number: int, copy: bool = False) -> list[str]:
         t("waits.status.blocks", age=age, cards=plural("waits.cards", held)) if held else t("waits.status", age=age)
     )
     lines = [f"{circled(number)} {title}" if number else title, status, ""]
-    action = short_action(ask, due.reason, getattr(due, "title", ""))
+    parked = getattr(due, "parked_by", None)
+    if parked is not None and reason_text(due.reason):
+        parked = None
+    action = short_action(ask, due.reason, getattr(due, "title", ""), parked_by=parked)
     if ask is not None and ask.options:
         if action[-1:] in ".;:!":
             action = action[:-1]
@@ -724,8 +864,10 @@ def _wait_item(due, number: int, copy: bool = False) -> list[str]:
     else:
         lines.append(t("waits.action", text=action))
         if not copy:
-            lines.append(_reply_line(ask))
-    context = _context_line(ask, getattr(due, "body", ""), action)
+            lines.append(_reply_line(ask, parked, getattr(due, "assignee", "")))
+    context = _context_line(
+        ask, getattr(due, "body", ""), action, getattr(due, "title", "") if parked is not None else None
+    )
     if context:
         lines += ["", context]
     return lines
@@ -736,14 +878,15 @@ def render_wait_item(due) -> str:
     return "\n".join(_wait_item(due, 0))
 
 
-def context_line(ask, body="", action: str = "") -> str:
-    """The item's context line as the reminder shows it (``Next step: …``, the why, or the body's first sentence)."""
-    return _context_line(ask, body, action)
+def context_line(ask, body="", action: str = "", parked_title=None) -> str:
+    """The item's context line as the reminder shows it (``Next step: …``, the why, or the body's first sentence;
+    the card title for a card created already blocked with no reason)."""
+    return _context_line(ask, body, action, parked_title)
 
 
-def reply_instruction(ask) -> str:
+def reply_instruction(ask, parked_by=None, assignee: str = "") -> str:
     """The item's reply instruction as the reminder shows it (``Then reply: “done”.`` / the neutral line)."""
-    return _reply_line(ask)
+    return _reply_line(ask, parked_by, assignee)
 
 
 def render_waits(owner: str, dues: list, copy: bool = False) -> str:

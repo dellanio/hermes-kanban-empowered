@@ -34,7 +34,12 @@ log = logging.getLogger(__name__)
 ABSENT_CYCLES = 3  # consecutive observations of a board without the card before it is forgotten
 _WAITING = frozenset({"ready", "review"})  # statuses the dispatcher may still respawn from
 RELEASABLE = frozenset({"active_pr", "blocker_auth"})
-_PR_URL_RE = re.compile(r"https?://github\.com/[^/\s]+/[^/\s]+/pull/\d+", re.IGNORECASE)
+# a pull/merge request on GitHub (``/pull/N``), GitLab (``/-/merge_requests/N``), Bitbucket (``/pull-requests/N``)
+# or Gitea / Forgejo (``/pulls/N``), on any host (self-hosted forges included)
+_PR_URL_RE = re.compile(
+    r"https?://[^/\s]+/(?:[^\s]+?/)?(?:pull|pulls|pull-requests|-/merge_requests|merge_requests)/\d+",
+    re.IGNORECASE,
+)
 
 
 def _pr_url(body: Any) -> Optional[str]:

@@ -258,7 +258,7 @@ class Settings:
     shared_state_dir: Optional[Path] = None
     owner_ids: dict[str, int] = field(default_factory=dict)
     pin_live_panel: bool = True
-    default_owner: str = "sponsor"
+    default_owner: str = "owner"
     board_owner: dict[str, str] = field(default_factory=dict)
     reminders_s: tuple[int, ...] = (1800, 7200)
     escalate_after_s: int = 28800
@@ -269,6 +269,10 @@ class Settings:
     human_kinds: tuple[str, ...] = ("needs_input", "capability")
     require_structured_ask: bool = True
     guard_alert_after_s: int = 1800
+    # profiles whose cards never go back to a worker: an answer hands them off to an interactive session
+    outside_worker_profiles: tuple[str, ...] = ()
+    handoff_alert_s: int = 900  # an unconfirmed handoff alerts after this long ...
+    handoff_repeat_s: int = 3600  # ... and again every this long while still unconfirmed
     infra_undo_count: int = 2
     infra_undo_window_s: int = 86400
     infra_alert_count: int = 3
@@ -336,9 +340,16 @@ class Settings:
         state_dir = _get(m, "shared_state_dir")
         escalate_to = _get(m, "waits.escalate_to")
         language = _get(m, "language")
+        outside = _get(m, "waits.outside_worker_profiles")
 
         coordinator_profile = str(_get(m, "coordinator_profile", defaults.coordinator_profile))
-        default_owner = str(_get(m, "waits.default_owner", defaults.default_owner))
+        default_owner = _get(m, "waits.default_owner")
+        if default_owner is None:
+            # before 0.4 the default owner was named "sponsor": keep it for a config whose ids still use it
+            ids = _get(m, "telegram.owner_ids") or {}
+            legacy = isinstance(ids, Mapping) and "sponsor" in ids and defaults.default_owner not in ids
+            default_owner = "sponsor" if legacy else defaults.default_owner
+        default_owner = str(default_owner)
         owner_ids, owner_conflicts = _owner_ids(m, default_owner)
         conflicts += owner_conflicts
         for kind, flat, nested, form_value, config_value in conflicts:
@@ -367,6 +378,9 @@ class Settings:
             human_kinds=_strs(human_kinds) if human_kinds is not None else defaults.human_kinds,
             require_structured_ask=flag("waits.require_structured_ask", "require_structured_ask"),
             guard_alert_after_s=dur("guards.alert_after", "guard_alert_after_s"),
+            outside_worker_profiles=_strs(outside) if outside is not None else defaults.outside_worker_profiles,
+            handoff_alert_s=dur("waits.handoff_alert", "handoff_alert_s"),
+            handoff_repeat_s=dur("waits.handoff_repeat", "handoff_repeat_s"),
             infra_undo_count=undo_count,
             infra_undo_window_s=undo_window,
             infra_alert_count=num("infra_failures.alert_count", "infra_alert_count"),
@@ -401,6 +415,9 @@ class Settings:
             "waits.escalate_to",
             "waits.human_kinds",
             "waits.require_structured_ask",
+            "waits.outside_worker_profiles",
+            "waits.handoff_alert",
+            "waits.handoff_repeat",
             "guards.alert_after",
             "infra_failures.undo_budget",
             "infra_failures.alert_count",

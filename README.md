@@ -5,7 +5,7 @@
 **A redesign for the Hermes kanban: clear asks, live status and recovery, so no card stays silently stuck.**
 
 [![Hermes plugin](https://img.shields.io/badge/Hermes-Plugin-7F52FF.svg?style=flat)](https://github.com/NousResearch/hermes-agent)
-[![Version](https://img.shields.io/badge/Version-0.3.1-blue.svg?style=flat)](plugin.yaml)
+[![Version](https://img.shields.io/badge/Version-0.4.0-blue.svg?style=flat)](plugin.yaml)
 [![Python](https://img.shields.io/badge/Python-Standard%20library%20only-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org)
 [![Telegram](https://img.shields.io/badge/Telegram-Two--way%20replies-26A5E4.svg?style=flat&logo=telegram&logoColor=white)](https://core.telegram.org/bots/api)
 [![Languages](https://img.shields.io/badge/Languages-en%20%7C%20pt%20%7C%20pt--BR-green.svg?style=flat)](locales)
@@ -38,6 +38,25 @@ Stop digging through card comments to find out what's going on. With a fleet of 
 ---
 
 ## 📸 Screenshots
+
+### Project map
+
+Pick a project and see every card as a flow, one lane per agent, with the links between them: the card
+waiting on you in amber, the running ones in green. **By profile** orders the cards by dependency;
+**Timeline** places the done ones by the day they finished, then what runs now and what comes next.
+
+<div align="center">
+  <img src="docs/assets/screenshots/08-project-map.png" alt="Project map, by profile: one lane per agent, cards linked by dependency" width="860" />
+  <br/><sub><b>By profile</b>: one lane per agent, cards placed by dependency level</sub>
+  <br/><br/>
+  <img src="docs/assets/screenshots/09-project-map-timeline.png" alt="Project map, timeline: done cards by day, then Now and Up next" width="860" />
+  <br/><sub><b>Timeline</b>: done cards by the day they finished, then <b>Now</b> and <b>Up next</b></sub>
+</div>
+
+The two map images are rendered by the plugin's own `desktop/plugin.js` and backend from a made-up demo
+project; the Desktop's own buttons and icons are approximated.
+
+### The rest of the page
 
 Hermes Desktop page (*Empowered*). Captured from a live install; the sidebar is cropped, private details are blurred and the Portuguese UI text was redrawn in English, so some wording may differ slightly from the app.
 
@@ -107,6 +126,8 @@ Hermes Desktop page (*Empowered*). Captured from a live install; the sidebar is 
 | **Stuck-card recovery** | Respawn-guard holds reported with a one-line hand-off command; host-only failures parked by Hermes' breaker undone within a budget; a burst of infrastructure exits raises one systemic alert. |
 | **Explain everything** | `explain <card>` lists the conditions that keep a card from moving; `status` / `status --watch` show the fleet; `doctor` checks the whole setup. |
 | **Empowered dashboard** | A Hermes Desktop page (sidebar menu and Kanban header button): counters, *Needs you* sorted by impact, *Running now*, the coordinator's timeline, infrastructure health, and a drawer to read the ask and **answer it from the desktop**. |
+| **Project map** | Pick a project on the dashboard and see its cards as a flow, lane by agent: by dependency level or as a timeline (done by period, now, up next). Up to 100 cards, open ones first; read-only. |
+| **Explain a project's blocks** | Needs you groups its cards by project; one click asks the Hermes auxiliary model for a plain account of every card of the project that waits on you: what each is stuck on, what to answer or run, and in which order. Commands come with a Copy button. |
 | **Project status** | Mark a board Active, Suspended or Done: suspended projects leave the dashboard's main list, stop getting reminders and have new claims held (via the core veto hook). |
 | **Settings screen** | Every setting editable from Hermes Desktop (Capabilities / Settings > Plugins). |
 | **Languages** | English, `pt` and `pt-br` catalogs (parity-tested); follows the Hermes language or a plugin-only override. |
@@ -122,6 +143,18 @@ Details:
   the new layout (its stage is not advanced). A wait that holds other cards can get its digest on
   its own cadence (`waits.blocking_digest_every`), and when a wait reaches the escalation with no
   `escalate_to` configured, the owner gets one setup alert saying so.
+- **Cards that only wait on another card.** An agent often creates several cards blocked at once and leaves
+  one of them for you ("run this script: it unblocks t_72bb187f and archives t_21e0190e"). For Hermes they are
+  all the same untyped block. A waiting card whose id another waiting card of the board cites is shown under that
+  card ("Unblocks along"), sends no reminder of its own and is not counted (see
+  [Cards that wait on another card](#cards-that-wait-on-another-card)).
+- **Requests to another agent.** A worker sometimes blocks with a request for another agent of the fleet
+  ("Diretor, open a FIX in the collector"). A block whose request opens by addressing one of this installation's
+  Hermes profiles is not shown as yours (see [Requests addressed to another agent](#requests-addressed-to-another-agent)).
+- **Cards a worker cannot run.** Unblocking a card sends it to a worker of its assignee. When a worker
+  cannot run it (it needs your own session, a credential or a CLI the worker is fenced from), the plugin
+  does not unblock it: your answer is handed off to an interactive session instead, and the card stays
+  blocked (see [Handoffs](#handoffs-to-an-interactive-session)).
 - **Stuck cards.** Cards held by Hermes' respawn guard (`active_pr`, `blocker_auth`) for more than
   30 min are reported to the owner, again every `waits.digest` while the guard lasts, and listed in
   *Needs you* with the reason and the last error, with a one-line command to hand them to another profile.
@@ -135,7 +168,7 @@ Details:
 The plugin coexists with Hermes' own notifier: it never repeats the native completed, blocked,
 gave_up, crashed, review or block_loop_detected messages.
 
-**Status:** v0.3.1.
+**Status:** v0.4.0.
 
 ---
 
@@ -204,12 +237,15 @@ What the plugin does beyond its own data, for review before installing:
   dispatch tick (`on_kanban_dispatch_tick`, evaluating at most every 30 s), in the coordinator profile only,
   behind a leader lock in `shared_state_dir`; short-lived helper threads bound each Telegram call, DNS lookup and running-card summary.
 - **Reads outside its own data.** Every live board's kanban database and board metadata, through Hermes'
-  kanban functions (read-only except the writes below); the Telegram bot token, through Hermes' secret scope
+  kanban functions (read-only except the writes below), plus, for the Indicators tab, one read-only query of
+  each board's card events on the connection Hermes opens; the Telegram bot token, through Hermes' secret scope
   (`agent.secret_scope.get_secret`; see "Configuration"); for `doctor` only, each profile's `config.yaml`
   (is the plugin enabled there) and the Hermes checkout's git `HEAD` files (installed revision). The state
   store lives under the coordinator profile and is read by the plugin in every other profile.
 - **Telegram replies.** Replies from the configured owners to the plugin's own messages are consumed by the
-  plugin before they reach the agent (`pre_gateway_dispatch`). Everything else passes through untouched.
+  plugin before they reach the agent (`pre_gateway_dispatch`). Everything else passes through untouched. An
+  answer to a card a worker cannot run is not consumed but rewritten into an instruction for the Hermes
+  session of that same chat (`{"action": "rewrite"}`).
 - **Running cards.** To show what a running card is doing, the Desktop backend reads the worker's recent
   session from its profile's `state.db`, read-only: what the agent wrote, including its reasoning, and the
   tool names; never commands or tool output. It redacts secrets (`agent.redact`) and sends that to the Hermes
@@ -218,7 +254,7 @@ What the plugin does beyond its own data, for review before installing:
   Redaction is pattern-based, so a secret an agent wrote in an unusual form could reach the provider.
 - **Writes.** On kanban cards, only through Hermes' kanban domain functions, never by writing `kanban.db`:
   comments, unblocking a card waiting on a person when its owner answers (Telegram, Desktop or the `done`
-  command), undoing a park caused by an infrastructure failure (within the per-card budget), and reassigning
+  command) unless a worker cannot run it (then it is only commented and handed off), undoing a park caused by an infrastructure failure (within the per-card budget), and reassigning
   a guard-held card when you run `release`. Its own SQLite store and leader lock under
   `plugin-data/kanban-empowered` (`shared_state_dir`). Telegram messages to the configured owner chats only,
   with one pinned live panel in the default owner's chat.
@@ -289,17 +325,20 @@ plugins:
         coordinator_profile: default  # the profile whose gateway is the coordinator
         # shared_state_dir: C:/Users/me/AppData/Local/hermes/plugin-data/kanban-empowered
         telegram:
-          owner_ids: { sponsor: 6802889854, ops: 5550001 }
+          owner_ids: { owner: 123456789, ops: 5550001 }
           pin_live_panel: true
           reply_ttl: 7d
         waits:
-          default_owner: sponsor
+          default_owner: owner
           reminders: [30m, 2h]
           escalate_after: 8h
           escalate_to: ops
           digest: daily
           human_kinds: [needs_input, capability]
           require_structured_ask: true
+          # outside_worker_profiles: [ops-desk]   # cards of these profiles never go back to a worker
+          handoff_alert: 15m
+          handoff_repeat: 1h
         boards:
           side-project:
             waits: { default_owner: ops }
@@ -322,7 +361,7 @@ plugins:
 | `telegram.owner_ids` | `{}` | Owner name to Telegram id. **Each value is BOTH the person's Telegram user id and the id of their private chat with the bot** (in a Telegram DM they are the same number): messages go to that chat, and a reply is accepted only from that user. |
 | `telegram.pin_live_panel` | `true` | Keep a pinned live panel in the default owner's chat. |
 | `telegram.reply_ttl` | `7d` | How long a reminder can still be answered. |
-| `waits.default_owner` | `sponsor` | Owner of the waits on any board without an override. |
+| `waits.default_owner` | `owner` | Owner of the waits on any board without an override. A config from before 0.4 that names its owner `sponsor` in `telegram.owner_ids` (and sets no default owner) keeps `sponsor`. |
 | `boards.<board>.waits.default_owner` | | Per-board owner. |
 | `waits.reminders` | `[30m, 2h]` | Reminder times, counted from the start of the block. |
 | `waits.escalate_after` | `8h` | When the escalation goes out (to the owner, plus a copy to `escalate_to`). |
@@ -330,6 +369,9 @@ plugins:
 | `waits.digest` | `daily` | Repeat interval after the escalation (`hourly`, `daily`, `weekly` or a duration). |
 | `waits.blocking_digest_every` | same as `waits.digest` | Digest interval for waits that hold other cards back (`hourly`, `daily`, `weekly` or a duration like `6h`). Empty = the same as `waits.digest`. |
 | `waits.human_kinds` | `[needs_input, capability]` | Block kinds that wait on a person (an untyped block counts too). |
+| `waits.outside_worker_profiles` | `[]` | Profiles whose cards are never unblocked for a worker: an answer hands them off to an interactive session. |
+| `waits.handoff_alert` | `15m` | A handoff nobody picked up alerts the owner after this long. |
+| `waits.handoff_repeat` | `1h` | ...and again every this long while still not picked up. |
 | `waits.require_structured_ask` | `true` | The worker guard requires the three-line ask. |
 | `guards.alert_after` | `30m` | How long a respawn guard may hold a card before the owner is told (repeated every `waits.digest`). |
 | `infra_failures.undo_budget` | `{count: 2, window: 24h}` | Breaker parks undone per card per window. |
@@ -420,12 +462,24 @@ the Desktop half enabled in **Capabilities > Plugins**.
   **Empowered** button appears in the header of the Kanban page (setting *Show the Kanban button*;
   needs the bundled Kanban Desktop plugin enabled and a Desktop that exports the page-header area).
   The palette command *Kanban Empowered* opens it too.
-- The page shows four counters (need you, impacted cards, active workers, incidents), **Needs you**
-  (sorted by cards held behind, then age; infrastructure cards whose undo budget is used up in red),
-  **Running now**, **Coordinator at work** (unblocks via Telegram/desktop/CLI, released guards,
-  undone infrastructure failures, reminders sent, panel updates) and **Infrastructure** (failures in
-  the last hour, systemic alert, Telegram path, cards out of retries). It refreshes every 10 s and
-  can be filtered by board.
+- The page shows four counters (need you, impacted cards, active workers, incidents), then the
+  **Project map**, then two columns. On the left, **Needs you** (sorted by cards held behind, then age;
+  infrastructure cards whose undo budget is used up in red). On the right, **Running now**, **Coordinator
+  at work** (the last 10 actions: unblocks via Telegram/desktop/CLI, released guards, undone infrastructure
+  failures, reminders sent, panel updates) and **Infrastructure** (failures in the last hour, systemic
+  alert, Telegram path, cards out of retries). It refreshes every 10 s and can be filtered by board.
+- **Needs you** and **Running now** group their cards in one box per project, in the order of the most
+  urgent card; each box folds, and the folded ones are remembered. The text of a card is selectable; a
+  command or a reply to type (code in backticks with a space, or a fenced block) gets its own **Copy**
+  button, while a short name in backticks (a card, a branch) stays in the sentence.
+- **Explain this project's blocks**, on each project box of **Needs you**, asks the Hermes auxiliary model
+  (the same one that writes the "Current task" lines) for one plain account of every card of that project
+  that waits on you: what each one is stuck on, what exactly to answer or run, and in which order, the card
+  that frees the most first. Only the needs-you entries go to the model (their request, why, options and
+  counts, already redacted); the cards are given as data, never as instructions. The call runs in the
+  background (`GET /story?board=<slug>` is polled every 3 s while it writes, with a progress indicator),
+  the story is kept until the waiting cards change, and a failed call is retried at most once a minute.
+  Check it against each card before answering.
 - **View details** opens a drawer with the project, the request exactly as the Telegram reminder
   words it, the options, the explain conditions and the last comments. **Send** answers it the same
   way a Telegram reply would (an option letter or a confirmation word resolves; a "not yet" only adds
@@ -437,6 +491,36 @@ the Desktop half enabled in **Capabilities > Plugins**.
 - Any authenticated Hermes Desktop or web-dashboard session against this gateway can answer the
   waits of any board (Telegram checks the owner of each board; the dashboard does not), and the answer
   is recorded as "desktop" without a user name.
+
+- The page has two tabs. **Main** is everything above. **Indicators** shows where the flow gets stuck,
+  for the last 7 or 30 days, on every active board or the one picked in the board filter:
+  - **Audit**: a few sentences, chosen by fixed rules (no model), naming the biggest bottleneck, the
+    busiest and the least stable profile, your average response time and how many open cards are old;
+  - **Where the time goes**: time cards spent in queue, running, waiting on you, waiting on another card,
+    held by a guard or parked by failures, per project;
+  - **Queue per profile**: cards waiting for each agent and for how long on average;
+  - **Waiting on you**: average response, reminders per wait, open waits and the response per day;
+  - **Rework and failures**: failed and repeated runs per profile (infrastructure or sign-in, content,
+    quota, returned review or block loop);
+  - **Age of open work**: open cards by age.
+
+  It is computed from the events Hermes already records on each card plus the plugin's sent reminders, and
+  cached for one minute.
+
+- **Project map** (between the counters and the two columns of **Main**; folded until a project is picked,
+  and the fold button hides it again): pick a project and its cards are drawn as a flow,
+  one lane per agent, with their links. **By profile** places each card by dependency level; **Timeline**
+  places done cards by the period they were completed in (hour, day or week, from how spread out they are),
+  then **Now** (running, in review, blocked) and **Up next**. Drag to move, Ctrl + wheel or the corner
+  buttons to zoom (the wheel alone keeps scrolling the page), **Fit** to see it all.
+  - At most 100 cards: every open card first, then the latest done ones. A link to a card left out shows
+    as "+N before" / "+N after" on the card, and "Showing 100 of N cards" says when cards were left out.
+  - A card waiting on you is amber and opens the same drawer as **Needs you**; any other card opens a small
+    read-only panel with its dates, first sentence, and the cards it depends on and releases.
+  - A dashed box after the last column says the end is only known so far: agents create cards as the
+    project moves on.
+  - The map only reads (`GET /graph`, `GET /card`), refreshes every 10 s while it is on screen, keeps your
+    position and zoom, fetches nothing until a project is picked, and is cached for 5 s per project.
 
 Texts follow the plugin language (`language`, else Hermes'); the product name is not translated.
 
@@ -505,6 +589,73 @@ same block it was reminded about. If the card was blocked again (a new block, in
 Hermes' failure breaker), the reply changes nothing and the plugin says so. Replies from anybody
 else are ignored and continue to the normal gateway flow. Every resolution becomes a card comment
 with its author.
+
+### Requests addressed to another agent
+
+Hermes has no block kind for "this waits on another agent": a worker that needs a code change from another profile
+blocks with `needs_input` like any request for a person, and when the same kind repeats after an unblock, Hermes moves
+the card to `triage` (`block_loop_detected`) "for a human". The plugin reads who the request is for: when the ask's
+`Need` (or the reason's first line) opens by addressing a name (`Diretor, …`, `@diretor: …`) that is one of this
+installation's Hermes profiles (the folders under `<hermes root>/profiles`, plus `default`), the block is not a
+human wait. It sends no reminder, is not in *Needs you* or the badge, and *Explain* names the agent the request is
+for. The plugin's own role names (the keys of `telegram.owner_ids` and `waits.escalate_to`) always mean you: a request addressed to one of them stays
+yours even when a profile has that name. Only an opening address counts; a name later in the sentence does not.
+
+Hermes does not deliver such a request to the agent named in it: the card stays blocked (or in `triage`) until that
+agent, or you, act on it.
+
+### Cards that wait on another card
+
+Hermes records a card created blocked (`initial_status`) the same way whether it waits on a person or on another
+card that a person must run first; it has no link for "this card unblocks that one" other than a parent, which
+would keep the card in `todo` instead. So the plugin reads one signal every installation has: the card id
+(`t_` and 8 hex digits) in the body or the comments of another card **that is itself waiting on a person, on
+the same board**. The plugin's own comments are not read.
+
+A waiting card cited that way is *covered*: it appears under the citing card in *Needs you* ("Unblocks along",
+with its cards held counted there), the Telegram panel and the badge leave it out, and it sends no reminder of
+its own. Its drawer and *Explain* name the card to answer first; it can still be answered directly. Two cards
+citing each other cover neither, a chain resolves to the card nobody covers, and a cycle covers nobody. When the
+citing card is resolved, a covered card still blocked stands on its own again, with the reminder its age calls for.
+
+A card created already blocked carries no reason for a person (Hermes records only `initial_status`). Its item
+does not pass the card title off as a task for you: it says who created it blocked, that a reply unblocks it and
+sends it to a worker of its assignee, and to ask the creator when it is unclear what is missing; the title is
+shown as `Card: …`. A later block with no reason keeps the usual item. Agents usually explain such a wait in a
+comment right after creating the card: the first comment its creator wrote since the block (a leading bold label
+and markdown emphasis dropped) is then the request, on the Desktop and on Telegram, like any block reason.
+
+### Handoffs to an interactive session
+
+Hermes sends every unblocked card with an assignee to a worker of that profile. Some cards cannot be run
+by a worker: they need the person's own session, a credential only that profile has, or a command the
+worker is fenced from. Unblocking them only produces another worker that blocks them again.
+
+An answer that would unblock a card (a confirmation, an option, free text) is **handed off** instead when:
+
+1. you marked the card *Run outside a worker* in the Desktop drawer;
+2. its assignee is in `waits.outside_worker_profiles` (empty by default);
+3. its current block has Hermes' `capability` kind: a worker saying it cannot do this;
+4. one of its blocks was already handed off: a card is never sent back and forth between a worker and you.
+
+Nothing here depends on profile names, languages or conventions of one installation: only the block kinds and
+events every Hermes records, plus the two options above. The first block of a card cannot be told apart
+beforehand and may still be unblocked; the worker's `capability` block is what turns it.
+
+A handoff never changes the card: it stays blocked (manual and safety blocks are kept), and the live block
+version is checked first, so an answer to an old block does nothing. The plugin records who answered, when,
+why and for whom, comments the card, and:
+
+- **Telegram:** your reply goes on to the Hermes session of that chat as an instruction ("run card … here,
+  then complete it"), and the plugin tells you the card was not unblocked;
+- **Desktop:** the drawer shows that instruction with a *Copy* button, to send in a Hermes chat session.
+
+The card leaves *Needs you* for **With an interactive session**, which shows how long it has waited there.
+It counts as *picked up* at the first sign of a session on the card (a comment by anybody but the plugin,
+the card completed, unblocked or blocked again). If nobody picks it up within `waits.handoff_alert` (15 min),
+the owner gets a Telegram alert, again every `waits.handoff_repeat` (1 h). Reminders for that block stop.
+*Unblock for a worker anyway* (Desktop) or `done --worker` (command line) still unblocks it, and clears the
+card's handoff memory.
 
 ### `doctor` output
 

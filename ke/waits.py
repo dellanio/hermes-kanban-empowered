@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -64,6 +65,8 @@ class Due:
     board_name: str = ""  # the board's display name ("" -> the slug is shown)
     title: str = ""  # the card title: the action shown when there is no ask and no human reason
     body: str = ""  # the card body: its first sentence is the context line of such an item
+    parked_by: Optional[str] = None  # created already blocked with no reason: who created it ("" unknown); else None
+    assignee: str = ""  # the card's assignee (whose worker an unblock sends it to)
 
 
 def _payload(event: Any) -> dict:
@@ -77,6 +80,7 @@ def _payload(event: Any) -> dict:
 
 
 LOOP_EVENT = "block_loop_detected"
+PARKED_REASON = "initial_status"  # Hermes' reason on the block of a card created already blocked
 BLOCK_EVENTS = frozenset({"blocked", "gave_up", LOOP_EVENT})
 WAIT_STATUSES = ("blocked", "triage")  # the statuses a human wait can be in, see human_block
 
@@ -90,6 +94,12 @@ class Block:
     kind: Optional[str]  # the block kind of a ``blocked`` event; None for a breaker park
     breaker: bool  # True when the newest event is the failure breaker's ``gave_up``
     reason: str  # the block reason, or the breaker's error
+    actor: str = ""  # who blocked it, as Hermes records it (the creator for a card created blocked)
+
+    @property
+    def parked(self) -> bool:
+        """Created already blocked (Hermes' ``initial_status`` marker) with no kind and no reason for a person."""
+        return not self.breaker and self.kind is None and self.reason.strip() == PARKED_REASON
 
 
 def _latest_block_event(events: list) -> Any:
@@ -114,10 +124,58 @@ def current_block(task: Any, events: list) -> Optional[Block]:
         return Block(int(ev.id), int(ev.created_at), None, True, reason if isinstance(reason, str) else "")
     kind = payload.get("kind")
     reason = payload.get("reason")
+    actor = payload.get("actor")
     return Block(
         int(ev.id), int(ev.created_at), kind if isinstance(kind, str) else None, False,
-        reason if isinstance(reason, str) else "",
+        reason if isinstance(reason, str) else "", actor if isinstance(actor, str) else "",
     )
+
+
+def parked_by(block: Optional[Block]) -> Optional[str]:
+    """Who created the card already blocked with no reason (``""`` unknown or a person), or ``None`` when the
+    block is not such a park. Hermes records ``user`` when no profile created it."""
+    if block is None or not block.parked:
+        return None
+    return "" if block.actor in ("", "user") else block.actor
+
+
+def creator_note(api: Any, conn: Any, task_id: str, block: Optional[Block]) -> str:
+    """For a card created already blocked with no reason: the first comment its creator wrote on it since,
+    which is where an agent explains the wait (Hermes takes no reason at creation). ``""`` when there is none,
+    the creator is unknown or a person, or the block is not such a park."""
+    who = parked_by(block)
+    if not who:
+        return ""
+    from .messages import reason_text
+
+    try:
+        notes = [c for c in api.comments(conn, task_id)
+                 if str(getattr(c, "author", "") or "") == who and int(c.created_at or 0) >= block.started_at]
+    except Exception:
+        log.exception("kanban-empowered: could not read the comments of %s", task_id)
+        return ""
+    for c in sorted(notes, key=lambda c: (int(c.created_at or 0), c.id)):
+        text = reason_text(_plain_note(getattr(c, "body", "")))
+        if text:
+            return text[:1].upper() + text[1:]
+    return ""
+
+
+# a bold label ending in ":" in front of a comment ("**Why it is blocked (director, 11/08):** ...")
+_NOTE_LABEL_RE = re.compile(r"^\s*(\*\*|__)[^\n]{1,120}?:\s*\1\s*|^\s*(\*\*|__)[^\n]{1,120}?\2\s*:\s*")
+
+
+def _plain_note(body) -> str:
+    """A comment as a request: its leading bold label and markdown emphasis dropped."""
+    text = _NOTE_LABEL_RE.sub("", str(body or ""), count=1)
+    return text.replace("**", "").replace("__", "").strip()
+
+
+def wait_reason(api: Any, conn: Any, task_id: str, block: Block) -> tuple[str, Optional[str]]:
+    """``(reason, parked_by)`` of a human wait: a park its creator explained in a comment reads as a block
+    with that reason (no longer "created without saying what it needs")."""
+    note = creator_note(api, conn, task_id, block)
+    return (note, None) if note else (block.reason, parked_by(block))
 
 
 def human_block(task: Any, events: list, settings: Settings) -> Optional[Block]:
@@ -138,7 +196,39 @@ def human_block(task: Any, events: list, settings: Settings) -> Optional[Block]:
         return None
     if block.kind is not None and block.kind not in settings.human_kinds:
         return None
+    if addressed_agent(block.reason, settings) is not None:
+        return None
     return block
+
+
+# "Diretor, …" / "@diretor: …": the request opens by addressing somebody
+_ADDRESS_RE = re.compile(r"^\s*@?([^\W\d_][\w-]*)\s*[,:]")
+
+
+def addressed_agent(reason, settings: Settings) -> Optional[str]:
+    """The Hermes profile a block's request opens by addressing ("Diretor, abra um FIX…"), or ``None``.
+
+    Such a request asks that agent, not a person, so the block is no human wait. The request is the ask's
+    ``Need`` (else the reason's first line); only an opening address counts, matched case-insensitively against
+    this installation's profiles. The plugin's own role names (``owner_ids``, ``escalate_to``) are the reader:
+    a request addressed to one of them stays the owner's even when a profile carries that name.
+    """
+    ask = parse_ask(reason)
+    text = ask.need if ask is not None else (str(reason or "").strip().splitlines() or [""])[0]
+    m = _ADDRESS_RE.match(text)
+    if not m:
+        return None
+    word = m.group(1).lower()
+    roles = {str(r).strip().lower() for r in (settings.owner_ids or {})}
+    if settings.escalate_to:
+        roles.add(str(settings.escalate_to).strip().lower())
+    if word in roles:
+        return None
+    try:
+        names = {p.lower(): p for p in hermes_api.profiles()}
+    except Exception:
+        return None
+    return names.get(word)
 
 
 def wait_candidates(api: Any, conn: Any) -> list:
@@ -299,8 +389,14 @@ class WaitTracker:
         Stages are counted from the ladder anchor; the ``Due`` carries the real age of the wait.
         """
         out: list[Due] = []
+        handed = getattr(self.store, "handoff", None)
+        covered: dict[str, dict] = {}
         for row in self.active_rows():
             try:
+                if handed is not None and handed(row["board"], row["task_id"], row["version"]) is not None:
+                    continue  # answered and handed off to an interactive session: ke.handoff alerts instead
+                if row["task_id"] in self._covered(row["board"], covered):
+                    continue  # another wait cites it: that one is reminded (ke.covers)
                 age = max(0, int(now - row["started_at"]))
                 ladder = max(0, int(now - row["anchor"]))
                 digest = self._digest_period(row, ladder)
@@ -325,6 +421,19 @@ class WaitTracker:
                 )
         return out
 
+    def _covered(self, board: str, cache: dict) -> dict:
+        """The covered waits of ``board`` (``ke.covers``), read once per ``collect_due``; ``{}`` when unreadable."""
+        if board not in cache:
+            from . import covers
+
+            try:
+                with self.api.connect(board) as conn:
+                    cache[board] = covers.board_covered(self.api, conn, self.settings)
+            except Exception:
+                log.exception("kanban-empowered: could not read the covered waits of board %s", board)
+                cache[board] = {}
+        return cache[board]
+
     def due_for(self, row: dict, now: float) -> Optional[Due]:
         """A :class:`Due` for ``row`` as it stands now (its current stage), for a re-send in the current
         message format; ``None`` when the card is not that human wait any more."""
@@ -340,7 +449,7 @@ class WaitTracker:
             block = human_block(task, self.api.events(conn, tid), self.settings)
             if block is None or block.version != version:
                 return None  # re-blocked since the last sync: the new version is not tracked yet
-            reason = block.reason
+            reason, parked = wait_reason(self.api, conn, tid, block)
             title = str(getattr(task, "title", "") or "")
             body = str(getattr(task, "body", "") or "")
             held = held_behind(self.api, conn, tid)
@@ -357,6 +466,8 @@ class WaitTracker:
             board_name=display_name(self.api, board),
             title=title,
             body=body,
+            parked_by=parked,
+            assignee=str(getattr(task, "assignee", "") or ""),
         )
 
     # -- sent ----------------------------------------------------------------

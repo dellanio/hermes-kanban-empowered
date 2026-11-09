@@ -8,15 +8,24 @@ Every handler is a thin wrapper over ``ke.dashboard``; no logic lives here and n
 imported here (``ke/hermes_api.py`` is the only adapter).
 
 Routes:
-    GET  /settings                     -> {show_sidebar_menu, show_kanban_button, language}
+    GET  /settings                     -> {show_sidebar_menu, show_kanban_button, language, version}
     GET  /i18n                         -> {language, strings: {ui.*: text}}
     GET  /overview?board=<slug|all>    -> metrics, needs_you, running, timeline, infra, boards
+    GET  /flow?board=&days=7|30        -> the Indicators tab: time by state, queues, human waits, failures,
+                                          open-card ages and the audit
     GET  /count                        -> {needs_you, generated_at} (the Kanban header button's badge)
     GET  /item?board=&task_id=         -> one needs-you entry + reminder text, conditions, comments
     GET  /chain?board=&task_id=        -> the cards a blocked card holds back, level by level
+    GET  /graph?board=<slug>           -> the project map: up to 100 cards, links, levels and timeline periods
+    GET  /card?board=&task_id=         -> one card for the map's read-only panel
+    GET  /story?board=<slug>           -> {state: empty|working|ready|error, text, age_s}: the model's account
+                                          of every card of the project that waits on you
     POST /board-status {board, status} -> {ok, status, previous, changed}; 422 bad status, 404 unknown board
-    POST /answer                       -> {result, message, overview_item_removed, held_behind_count};
-                                          result: resolved | noted | ambiguous | changed | not_found | error
+    POST /answer                       -> {result, message, overview_item_removed, held_behind_count,
+                                          instruction, reason}; result: resolved | handed_off | noted |
+                                          ambiguous | changed | not_found | error; ``force_worker`` unblocks a
+                                          card that would be handed off
+    POST /outside {board, task_id, on} -> {ok, outside}: "run outside a worker" for one card; 404 unknown
 """
 from __future__ import annotations
 
@@ -131,12 +140,23 @@ class AnswerBody(BaseModel):
     version: int = Field(..., ge=0)
     text: Optional[str] = Field(None, max_length=4000)
     option: Optional[str] = Field(None, pattern=r"^[A-Za-z]$")
+    force_worker: bool = False  # "unblock for a worker anyway" on a card that would be handed off
 
     @model_validator(mode="after")
     def _something_to_say(self):
         if not self.option and not (self.text or "").strip():
             raise ValueError("text or option is required")
         return self
+
+
+class OutsideBody(BaseModel):
+    """The Desktop toggle "run outside a worker" of one card."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    board: str = Field(..., pattern=_SLUG)
+    task_id: str = Field(..., pattern=_TASK)
+    on: bool
 
 
 class BoardStatusBody(BaseModel):
@@ -170,6 +190,17 @@ def get_overview(board: Optional[str] = Query(None, max_length=64)) -> dict:
         raise HTTPException(status_code=404, detail="board not found")
 
 
+@router.get("/flow")
+def get_flow(board: Optional[str] = Query(None, max_length=64), days: int = Query(7)) -> dict:
+    dashboard, settings, store = _context()
+    try:
+        return dashboard.flow_view(settings, store, time.time(), board=board, days=days)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="board not found")
+    except ValueError:
+        raise HTTPException(status_code=422, detail="days must be 7 or 30")
+
+
 @router.get("/count")
 def get_count() -> dict:
     dashboard, settings, store = _context()
@@ -194,12 +225,49 @@ def get_chain(board: str = Query(..., max_length=64), task_id: str = Query(..., 
         raise HTTPException(status_code=404, detail="not_found")
 
 
+@router.get("/graph")
+def get_graph(board: str = Query(..., max_length=64)) -> dict:
+    dashboard, settings, _store = _context()
+    try:
+        return dashboard.graph_view(settings, time.time(), board)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not_found")
+
+
+@router.get("/story")
+def get_story(board: str = Query(..., max_length=64)) -> dict:
+    dashboard, settings, store = _context()
+    try:
+        return dashboard.project_story(settings, store, time.time(), board)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="board not found")
+
+
+@router.get("/card")
+def get_card(board: str = Query(..., max_length=64), task_id: str = Query(..., max_length=64)) -> dict:
+    dashboard, _settings, _store = _context()
+    try:
+        return dashboard.card_view(board, task_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not_found")
+
+
 @router.post("/answer")
 def post_answer(body: AnswerBody) -> dict:
     dashboard, settings, store = _context()
     return dashboard.answer(
-        settings, store, time.time(), body.board, body.task_id, body.version, text=body.text, option=body.option
+        settings, store, time.time(), body.board, body.task_id, body.version, text=body.text, option=body.option,
+        force_worker=body.force_worker,
     )
+
+
+@router.post("/outside")
+def post_outside(body: OutsideBody) -> dict:
+    dashboard, settings, store = _context()
+    try:
+        return dashboard.set_outside(settings, store, time.time(), body.board, body.task_id, body.on)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not_found")
 
 
 @router.post("/board-status")

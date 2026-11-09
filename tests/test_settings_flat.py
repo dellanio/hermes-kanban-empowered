@@ -83,7 +83,7 @@ def test_reminders_comma_separated_string_and_list_forms():
 def test_telegram_owner_id_maps_to_default_owner():
     from ke.settings import Settings
 
-    assert Settings.from_mapping({"telegram_owner_id": 12345}).owner_ids == {"sponsor": 12345}
+    assert Settings.from_mapping({"telegram_owner_id": 12345}).owner_ids == {"owner": 12345}
     s = Settings.from_mapping({"telegram_owner_id": 12345, "default_owner": "ana"})
     assert s.owner_ids == {"ana": 12345}
     s = Settings.from_mapping({"telegram_owner_id": "-100777", "waits": {"default_owner": "ana"}})
@@ -188,7 +188,7 @@ def test_conflict_when_owner_id_ignored_by_explicit_owner_ids(caplog):
     with caplog.at_level(logging.WARNING, logger="ke.settings"):
         s = Settings.from_mapping({"telegram_owner_id": 5, "telegram": {"owner_ids": {"bob": 3}}})
     assert s.owner_ids == {"bob": 3}
-    assert s.conflicts == (("owner_id_ignored", "telegram_owner_id", "telegram.owner_ids", "5", "sponsor"),)
+    assert s.conflicts == (("owner_id_ignored", "telegram_owner_id", "telegram.owner_ids", "5", "owner"),)
     assert any("telegram_owner_id 5 is ignored" in r.getMessage() for r in caplog.records)
     # the default owner has a DIFFERENT id there: the form value is silently lost without a conflict
     caplog.clear()

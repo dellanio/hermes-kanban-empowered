@@ -141,7 +141,7 @@ def build_snapshot(store: Store, api: Any, now: float, settings: Optional[Settin
         ts=now,
         running=active(fs["running"]),
         held=held,
-        human_waits=_enrich_waits(store, api, active(fs["human_waits"])),
+        human_waits=_enrich_waits(store, api, [w for w in active(fs["human_waits"]) if not w.get("handed_off") and not w.get("covered_by")]),
         resolved_today=len(resolved),
         last_resolved=last,
         long_guards=sum(1 for h in held if h["age_s"] >= settings.guard_alert_after_s),

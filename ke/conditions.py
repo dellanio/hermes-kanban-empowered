@@ -15,7 +15,9 @@ from .board_status import label as status_label
 from .messages import human_age, t
 from .settings import Settings
 from .store import Store
-from .waits import WAIT_STATUSES, board_active, held_behind, human_block, ladder_anchor, wait_candidates
+from . import covers
+from .waits import (WAIT_STATUSES, addressed_agent, board_active, current_block, held_behind, human_block,
+                    ladder_anchor, wait_candidates)
 
 _CLOSED = frozenset({"done", "archived"})
 # Events that carry no news about the card itself.
@@ -240,7 +242,19 @@ def _wait(conn, board, task, store, now, settings) -> Condition:
         if block is None or block.version != int(row["version"]):
             row = None  # the card's block changed since the tracker last synced: not that wait any more
     if row is None:
+        if task.status in WAIT_STATUSES:
+            block = current_block(task, _events(conn, task.id))
+            agent = addressed_agent(block.reason, settings) if block is not None and not block.breaker else None
+            if agent is not None:
+                return Condition("wait", True, t("explain.wait.agent", agent=agent))
         return Condition("wait", True, t("explain.wait.none"))
+    try:
+        by = covers.covering(hermes_api, conn, settings, task.id)
+    except Exception:
+        by = None
+    if by is not None:
+        other = hermes_api.task(conn, by)
+        return Condition("wait", False, t("explain.wait.covered", card=by, title=getattr(other, "title", "") or by))
     age = _age(now, row["started_at"])
     owner = row.get("owner") or settings.owner_for(board)
     statuses = store.board_statuses()
@@ -339,14 +353,18 @@ def fleet_status(store: Store, now: float, settings: Optional[Settings] = None, 
                             "heartbeat_age_s": _age(now, task.last_heartbeat_at) if task.last_heartbeat_at else None,
                         }
                     )
+                board_waits: dict = {}
+                first_wait = len(human_waits)
                 for task in wait_candidates(api, conn):
                     block = human_block(task, _events(conn, task.id, api), settings)
                     if block is None:  # the one definition of a human wait (shared with WaitTracker)
                         continue
+                    board_waits[task.id] = task
                     wait = store.latest_wait(board, task.id)
                     if wait is not None and int(wait["version"]) != block.version:
                         wait = None  # a row of an older block (the tracker has not synced yet)
                     since = (wait or {}).get("started_at") or block.started_at
+                    handed = getattr(store, "handoff", None)
                     human_waits.append(
                         {
                             "board": board,
@@ -354,8 +372,15 @@ def fleet_status(store: Store, now: float, settings: Optional[Settings] = None, 
                             "title": task.title,
                             "owner": (wait or {}).get("owner") or settings.owner_for(board),
                             "age_s": _age(now, since),
+                            "version": int(block.version),
+                            "handed_off": bool(handed is not None and handed(board, task.id, block.version)),
+                            "covered_by": None,
                         }
                     )
+                if len(board_waits) > 1:
+                    covered = covers.covered_map(api, conn, board_waits)
+                    for w in human_waits[first_wait:]:
+                        w["covered_by"] = covered.get(w["task_id"])
                 for task in api.list_tasks(conn, status="ready"):
                     hits, reason = _guard_hits(_events(conn, task.id, api))
                     if not hits:

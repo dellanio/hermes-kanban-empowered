@@ -20,7 +20,7 @@ def test_settings_defaults_match_spec():
     s = Settings.from_mapping({})
     assert s.reminders_s == (1800, 7200) and s.escalate_after_s == 28800 and s.digest_every_s == 86400
     assert s.guard_alert_after_s == 1800 and s.infra_undo_count == 2 and s.infra_undo_window_s == 86400
-    assert s.owner_for("qualquer") == "sponsor"
+    assert s.owner_for("qualquer") == "owner"
 
 
 def test_settings_other_defaults(monkeypatch, tmp_path):
@@ -28,7 +28,7 @@ def test_settings_other_defaults(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     s = Settings.from_mapping({})
     assert s.mode == "enforce" and s.coordinator_profile == "default"
-    assert s.pin_live_panel is True and s.default_owner == "sponsor"
+    assert s.pin_live_panel is True and s.default_owner == "owner"
     assert s.escalate_to is None and s.human_kinds == ("needs_input", "capability")
     assert s.require_structured_ask is True and s.reply_ttl_s == 604800
     assert s.infra_alert_count == 3 and s.infra_alert_window_s == 3600
@@ -104,7 +104,8 @@ SECTION_8 = {
     "waits": {"default_owner": "ana", "reminders": ["10m", "1h"], "escalate_after": "4h",
               "escalate_to": "bob", "digest": "weekly", "blocking_digest_every": "6h",
               "require_structured_ask": False,
-              "human_kinds": ["needs_input", "approval"]},
+              "human_kinds": ["needs_input", "approval"],
+              "outside_worker_profiles": ["desk"], "handoff_alert": "5m", "handoff_repeat": "2h"},
     "guards": {"alert_after": "15m"},
     "infra_failures": {"undo_budget": {"count": 5, "window": "12h"},
                        "alert_count": 7, "alert_window": "2h", "patterns": ["boom", "kaput"]},
@@ -125,6 +126,7 @@ def _assert_section8(s):
     assert s.reminders_s == (600, 3600) and s.escalate_after_s == 14400
     assert s.escalate_to == "bob" and s.digest_every_s == 604800 and s.blocking_digest_s == 21600
     assert s.require_structured_ask is False and s.human_kinds == ("needs_input", "approval")
+    assert s.outside_worker_profiles == ("desk",) and s.handoff_alert_s == 300 and s.handoff_repeat_s == 7200
     assert s.guard_alert_after_s == 900
     assert s.infra_undo_count == 5 and s.infra_undo_window_s == 43200
     assert s.infra_alert_count == 7 and s.infra_alert_window_s == 7200

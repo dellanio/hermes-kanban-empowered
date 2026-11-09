@@ -35,6 +35,11 @@ f. several items and no number -> "which item?" (nothing changes).
 Steps a-e live in :func:`apply_answer`, shared with the Desktop dashboard's ``POST /answer`` (``ke.dashboard``),
 so an answer means the same thing wherever it is typed.
 
+A card a worker cannot run (``ke.handoff.route``) is never unblocked by a resolving answer (a, c, e): it is handed
+off instead. The card stays blocked, the handoff is recorded and commented, and on Telegram the owner's message is
+rewritten into an instruction for the Hermes session of that same chat (``{"action": "rewrite"}``), which does the
+step and completes the card.
+
 A bare confirmation for an item that asks for a choice (it has options) also changes nothing: the
 reply asks for one of the listed letters. Replies to the pinned panel count only with an item
 number (anything else passes through to the agent); on a one-item reminder a leading number other
@@ -57,7 +62,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from . import panel
+from . import handoff, panel
 from .asks import CONFIRM_WORDS, parse_ask, reply_words
 from .messages import EN, _clip_to, active_language, board_title, branded, render_answer, reply_hint, short_action, t
 from .waits import WAIT_STATUSES, block_version, current_block, display_name, held_behind
@@ -344,18 +349,22 @@ def handle_inbound(event: Any, settings: Any, store: Any, api: Any, telegram: An
     if not store.mark_update(f"tg:{chat}:{message}", int(now)):
         return _skip()
     try:
-        _act(event, source, settings, store, api, telegram, now, sent, items, selected, chat, sender, message,
-             ambiguous, body)
+        rewrite = _act(event, source, settings, store, api, telegram, now, sent, items, selected, chat, sender,
+                       message, ambiguous, body)
     except Exception:
         log.exception("kanban-empowered: handling a consumed Telegram reply failed")
+        rewrite = None
+    if rewrite:  # a handoff: the message goes on to the Hermes session of this chat as the instruction
+        return {"action": "rewrite", "text": rewrite, "reason": "kanban-empowered handoff"}
     return _skip()
 
 
 def _act(
     event, source, settings, store, api, telegram, now, sent, items, selected, chat, sender, message, ambiguous=False,
     body=None,
-) -> None:
-    """Everything after the update was consumed; the caller returns skip whatever happens here.
+) -> Optional[str]:
+    """Everything after the update was consumed; the caller returns skip whatever happens here, or the rewrite
+    when this returns the instruction of a handoff.
 
     ``body`` is the reply without its message-local item number (what is classified and commented).
     """
@@ -377,8 +386,10 @@ def _act(
         detail=f"telegram:{sender}",
         resolved_comment=lambda said: t("inbound.comment.telegram", name=name, user_id=sender, text=said),
         note_comment=lambda text: t("inbound.comment.note", name=name, user_id=sender, text=text),
+        settings=settings, requested_by=name,
     )
     _reply(telegram, int(chat), int(message), outcome.message)
+    return outcome.instruction or None
 
 
 @dataclass(frozen=True)
@@ -391,6 +402,8 @@ class Answer:
     message: str
     held: tuple = ()
     kind: str = ""
+    instruction: str = ""  # a handoff: the text for the interactive session
+    reason: str = ""  # a handoff: why (ke.handoff.REASONS)
 
 
 def apply_answer(
@@ -405,8 +418,14 @@ def apply_answer(
     detail: str,
     resolved_comment: Callable[[str], str],
     note_comment: Callable[[str], str],
+    settings: Any = None,
+    requested_by: str = "",
+    force_worker: bool = False,
 ) -> Answer:
     """Classify ``body`` against the item's ask and apply it: THE resolution shared by every reply channel.
+
+    With ``settings``, a resolving answer to a card a worker cannot run is a handoff (result ``handed_off``,
+    :func:`handoff_wait`) unless ``force_worker`` (the owner's "unblock for a worker anyway").
 
     The Telegram reply (after its authentication, dedupe and TTL checks) and the Desktop dashboard's
     ``POST /answer`` both land here, so a reply means the same thing wherever it is typed. The live block
@@ -447,6 +466,20 @@ def apply_answer(
         said = _clip(body, _ANSWER_TEXT_MAX)
     else:
         said = _clip(body)
+    if settings is not None and not force_worker:
+        try:
+            routed = handoff_wait(api, store, settings, board, task_id, version, said, now, detail, requested_by)
+        except Exception:
+            log.exception("kanban-empowered: handing off %s/%s failed", board, task_id)
+            return Answer("error", t("inbound.error"), kind=kind)
+        if routed == "changed":
+            return Answer("changed", t("inbound.changed"), kind=kind)
+        if routed is not None:
+            reason, text = routed
+            return Answer("handed_off", t("handoff.reply", reason=handoff.reason_text(reason, "")), kind=kind,
+                          instruction=text, reason=reason)
+    elif force_worker:
+        handoff.forget(store, board, task_id, int(now))
     try:
         done, held = resolve_wait(api, store, board, task_id, version, resolved_comment(said), now, detail)
     except Exception:
@@ -502,6 +535,47 @@ def note_wait(
     except Exception:
         log.exception("kanban-empowered: could not log human_note for %s/%s", board, task_id)
     return True
+
+
+def handoff_wait(
+    api: Any, store: Any, settings: Any, board: str, task_id: str, version: int, said: str, now: float, detail: str,
+    requested_by: str = "",
+) -> Any:
+    """Hand block ``version`` of ``task_id`` off to an interactive session when a worker cannot run the card.
+
+    ``None``: the card is not routed (unblock as usual); ``"changed"``: the block is not the live one any more;
+    ``(reason, instruction)``: the handoff is recorded (the first one of the block stays), the card commented and
+    left blocked. Under the resolve lock, after the same version checks as :func:`resolve_wait`.
+    """
+    with _resolve_lock:
+        with api.connect(board) as conn:
+            task = api.task(conn, task_id)
+            if task is None or task.status not in WAIT_STATUSES:
+                return "changed"
+            block = current_block(task, api.events(conn, task_id))
+            if block is None or block.version != int(version):
+                return "changed"
+            wait = store.latest_wait(board, task_id)
+            if wait is not None and int(wait["version"]) != int(version):
+                return "changed"
+            reason = handoff.route(store, settings, board, task, block)
+            if reason is None:
+                return None
+            target = str(getattr(task, "assignee", "") or "")
+            title = str(getattr(task, "title", "") or "")
+            store.add_handoff(board, task_id, int(version), target, reason, detail, said, int(now))
+            try:
+                api.comment(conn, task_id, t("handoff.comment", target=target or "?",
+                                             reason=handoff.reason_text(reason, target),
+                                             by=requested_by or detail, answer=said or "-"))
+            except Exception:
+                log.exception("kanban-empowered: could not comment the handoff of %s/%s", board, task_id)
+    try:
+        store.log_action(board, task_id, "handoff", f"{detail}:{reason}", int(now))
+    except Exception:
+        log.exception("kanban-empowered: could not log the handoff of %s/%s", board, task_id)
+    text = handoff.instruction(board, display_name(api, board), task_id, title, target, reason, said)
+    return reason, text
 
 
 def make_dispatch_hook(

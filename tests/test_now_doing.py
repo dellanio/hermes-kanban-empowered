@@ -93,3 +93,23 @@ def test_worker_activity_never_reads_commands_or_output_and_redacts(kanban_home,
     dumped = json.dumps(a)
     assert secret not in dumped and "SECRETCOMMAND" not in dumped and "TOOLOUTPUT" not in dumped
     assert hermes_api.worker_activity("devops", "Título sem sessão", 10) == []
+
+
+def test_the_model_call_runs_in_the_callers_context():
+    """The profile's secret scope is a ContextVar; the background summary must see the request's context."""
+    import contextvars
+
+    scope = contextvars.ContextVar("scope", default=None)
+    seen = []
+
+    class ScopedApi(Api):
+        def summarize(self, system, text):
+            seen.append(scope.get())
+            return super().summarize(system, text)
+
+    token = scope.set("profile-devops")
+    try:
+        _now(Summaries(), ScopedApi([{"ts": 90, "text": "Now the web app", "tools": []}]), 100)
+    finally:
+        scope.reset(token)
+    assert seen == ["profile-devops"]

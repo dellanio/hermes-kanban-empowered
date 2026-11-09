@@ -205,7 +205,9 @@ def test_tracker_builds_due_with_title_and_body_for_initial_status_card(kanban_h
     assert d.ask is None and d.reason == "initial_status" and d.title == TITLE and d.body == BODY
     txt = render_waits("s", dues)
     assert "initial_status" not in txt and "t_78387100" not in txt and tid not in txt
-    assert f"👉 {CLEAN_TITLE}" in txt
+    # created already blocked with no reason: the title is the card, not a task for the owner (test_parked.py)
+    assert "👉 Created already blocked by diretor" in txt
+    assert f"Card: {CLEAN_TITLE}" in txt
     assert txt.splitlines()[1] == "1 pending"
 
 

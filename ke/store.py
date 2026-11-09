@@ -90,6 +90,23 @@ CREATE TABLE IF NOT EXISTS board_status (
     changed_by TEXT
 );
 """),
+    (3, """
+CREATE TABLE IF NOT EXISTS handoffs (
+    board        TEXT NOT NULL,
+    task_id      TEXT NOT NULL,
+    version      INTEGER NOT NULL,
+    target       TEXT,
+    reason       TEXT NOT NULL,
+    requested_by TEXT,
+    requested_at INTEGER NOT NULL,
+    answer       TEXT,
+    ack_at       INTEGER,
+    ack_kind     TEXT,
+    closed_at    INTEGER,
+    alerted_at   INTEGER,
+    PRIMARY KEY (board, task_id, version)
+);
+"""),
 )
 SCHEMA_VERSION = _MIGRATIONS[-1][0]
 
@@ -469,6 +486,77 @@ class Store:
                 self.conn.execute("ROLLBACK")
                 raise
         return old
+
+    # -- handoffs to an interactive session (see ke.handoff) --------------------
+    _HANDOFF_COLS = ("board, task_id, version, target, reason, requested_by, requested_at, answer, ack_at, ack_kind, "
+                     "closed_at, alerted_at")
+
+    def add_handoff(self, board: str, task_id: str, version: int, target: Optional[str], reason: str,
+                    requested_by: str, answer: str, ts: int) -> bool:
+        """Record the handoff of block ``version``; False when that block was already handed off (the first
+        record stays: who asked, when and why)."""
+        with self.lock:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO handoffs (board, task_id, version, target, reason, requested_by, requested_at, "
+                "answer) VALUES (?,?,?,?,?,?,?,?)",
+                (board, task_id, int(version), target, reason, requested_by, int(ts), answer),
+            )
+            return cur.rowcount == 1
+
+    def handoff(self, board: str, task_id: str, version: int) -> Optional[dict]:
+        with self.lock:
+            row = self.conn.execute(
+                f"SELECT {self._HANDOFF_COLS} FROM handoffs WHERE board = ? AND task_id = ? AND version = ?",
+                (board, task_id, int(version)),
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def handoffs(self, open_only: bool = True, board: Optional[str] = None) -> list[dict]:
+        """Handoffs (only the open ones, not closed, by default), oldest first."""
+        where, args = [], []
+        if open_only:
+            where.append("closed_at IS NULL")
+        if board is not None:
+            where.append("board = ?")
+            args.append(board)
+        sql = f"SELECT {self._HANDOFF_COLS} FROM handoffs"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self.lock:
+            rows = self.conn.execute(sql + " ORDER BY requested_at, board, task_id", args).fetchall()
+        return [dict(r) for r in rows]
+
+    def last_handoff_at(self, board: str, task_id: str) -> Optional[int]:
+        """When the newest handoff of any block of this card was requested, or ``None``."""
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT MAX(requested_at) AS ts FROM handoffs WHERE board = ? AND task_id = ?", (board, task_id)
+            ).fetchone()
+        return None if row is None or row["ts"] is None else int(row["ts"])
+
+    def ack_handoff(self, board: str, task_id: str, version: int, kind: str, ts: int) -> bool:
+        """Mark the handoff received (once: the first sign wins)."""
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE handoffs SET ack_at = ?, ack_kind = ? "
+                "WHERE board = ? AND task_id = ? AND version = ? AND ack_at IS NULL",
+                (int(ts), kind, board, task_id, int(version)),
+            )
+            return cur.rowcount == 1
+
+    def close_handoff(self, board: str, task_id: str, version: int, ts: int) -> None:
+        with self.lock:
+            self.conn.execute(
+                "UPDATE handoffs SET closed_at = ? WHERE board = ? AND task_id = ? AND version = ? AND closed_at IS NULL",
+                (int(ts), board, task_id, int(version)),
+            )
+
+    def mark_handoff_alerted(self, board: str, task_id: str, version: int, ts: int) -> None:
+        with self.lock:
+            self.conn.execute(
+                "UPDATE handoffs SET alerted_at = ? WHERE board = ? AND task_id = ? AND version = ?",
+                (int(ts), board, task_id, int(version)),
+            )
 
     # -- kv --------------------------------------------------------------
     def kv_get(self, key: str) -> Optional[str]:

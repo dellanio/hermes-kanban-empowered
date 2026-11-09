@@ -152,7 +152,11 @@ def test_router_is_an_apirouter(api_mod):
 def test_settings_defaults(client):
     r = client.get(PREFIX + "/settings")
     assert r.status_code == 200
-    assert r.json() == {"show_sidebar_menu": True, "show_kanban_button": True, "language": "en"}
+    body = r.json()
+    version = body.pop("version")
+    assert body == {"show_sidebar_menu": True, "show_kanban_button": True, "language": "en"}
+    manifest = (REPO / "plugin.yaml").read_text(encoding="utf-8")
+    assert version and f"\nversion: {version}\n" in manifest
 
 
 def test_settings_follow_the_desktop_form(client, kanban_home):
@@ -185,7 +189,9 @@ def test_overview_empty(client):
     assert r.status_code == 200
     body = r.json()
     assert set(body) >= {"generated_at", "metrics", "needs_you", "running", "timeline", "infra", "boards"}
-    assert body["metrics"] == {"needs_you": 0, "impacted_cards": 0, "workers_running": 0, "incidents": 0}
+    assert body["metrics"] == {"needs_you": 0, "impacted_cards": 0, "workers_running": 0, "incidents": 0,
+                               "handoffs": 0}
+    assert body["handoffs"] == []
     assert body["needs_you"] == [] and body["running"] == [] and body["timeline"] == []
     assert body["boards"] == ["default"]
     assert set(body["infra"]) >= {
@@ -283,7 +289,7 @@ def test_overview_timeline_from_actions_and_sent_messages(client, store):
     assert all(e["text"] for e in timeline)
     for i in range(30):
         store.log_action("default", tid, "human_done", "desktop", now - 100 - i)
-    assert len(client.get(PREFIX + "/overview").json()["timeline"]) == 20
+    assert len(client.get(PREFIX + "/overview").json()["timeline"]) == 10  # only the last 10 actions
 
 
 def test_overview_infra_section(client, store):
@@ -611,3 +617,68 @@ def test_overview_explains_the_failures_in_a_row_incident(client, store):
 def test_overview_has_no_incident_below_the_threshold(client, store):
     store.log_action("default", "t_00000001", "infra_exit", "infra:1", int(time.time()) - 60)
     assert client.get(PREFIX + "/overview").json()["infra"]["incident"] is None
+
+
+# -- project map -------------------------------------------------------------------------------
+@pytest.fixture
+def _fresh_graph():
+    from ke import graph
+
+    graph.clear_cache()
+    yield
+    graph.clear_cache()
+
+
+def test_graph_route_returns_the_map(client, _fresh_graph):
+    with _conn() as conn:
+        a = create_task(conn, title="first", assignee="dev")
+        create_task(conn, title="second", parents=[a])
+    r = client.get(PREFIX + "/graph", params={"board": "default"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["board"] == "default" and body["total"] == body["shown"] == 2
+    assert {"nodes", "edges", "buckets", "profiles", "generated_at", "board_name"} <= set(body)
+    assert body["edges"] == [{"from": a, "to": body["edges"][0]["to"]}]
+
+
+def test_graph_requires_a_real_board(client, _fresh_graph):
+    assert client.get(PREFIX + "/graph").status_code == 422
+    for name in ("all", "nao-existe"):
+        r = client.get(PREFIX + "/graph", params={"board": name})
+        assert r.status_code == 404 and r.json()["detail"] == "not_found"
+
+
+def test_graph_rejects_an_oversized_board_name(client):
+    assert client.get(PREFIX + "/graph", params={"board": "x" * 65}).status_code == 422
+
+
+def test_card_route_returns_a_read_only_detail(client):
+    with _conn() as conn:
+        top = create_task(conn, title="WP-1 — top")
+        kid = create_task(conn, title="kid card", body="Does a thing. More.", parents=[top])
+    r = client.get(PREFIX + "/card", params={"board": "default", "task_id": kid})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["title"] == "kid card" and body["summary"] == "Does a thing."
+    assert body["parents"] == [{"id": top, "short": "WP-1"}]
+
+
+def test_card_unknown_is_404(client):
+    r = client.get(PREFIX + "/card", params={"board": "default", "task_id": "t_00000000"})
+    assert r.status_code == 404 and r.json()["detail"] == "not_found"
+
+
+def test_i18n_has_the_map_strings_in_portuguese(client, pt_br):  # noqa: F811
+    strings = client.get(PREFIX + "/i18n").json()["strings"]
+    assert strings["ui.map.title"] == "Mapa do projeto"
+    assert strings["ui.map.end_known"] == "Fim conhecido até agora: novos cards podem surgir"
+
+
+def test_story_route_answers_empty_for_a_board_with_nothing_waiting(client):
+    r = client.get(PREFIX + "/story", params={"board": "default"})
+    assert r.status_code == 200 and r.json()["state"] == "empty"
+
+
+def test_story_route_unknown_board_is_404(client):
+    r = client.get(PREFIX + "/story", params={"board": "no-such-board"})
+    assert r.status_code == 404

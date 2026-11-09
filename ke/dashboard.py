@@ -11,9 +11,13 @@ Board status (``ke.board_status``): the items of a suspended or done board leave
 metrics for a separate ``suspended`` list (same shape, still openable and answerable); every item and
 running row carries ``board_status``.
 
+Handoffs (``ke.handoff``): a human wait whose block was answered and handed off to an interactive session leaves
+"needs you" for ``handoffs`` (same shape plus ``handoff``: target, reason, how long it waits, whether it was
+received); every human wait carries ``route``, what an answer would do (``None``: unblock).
+
 Reads only, except :func:`answer`, which writes through the Hermes domain functions wrapped in
-``hermes_api`` (unblock, comment) and the plugin Store (audit action), and :func:`set_board_status`
-(plugin Store only). No Hermes module is imported here; ``hermes_api`` is the adapter.
+``hermes_api`` (unblock, comment) and the plugin Store (audit action), :func:`set_outside` and
+:func:`set_board_status` (plugin Store only). No Hermes module is imported here; ``hermes_api`` is the adapter.
 """
 from __future__ import annotations
 
@@ -22,7 +26,7 @@ import logging
 import os
 from typing import Any, Optional
 
-from . import conditions, hermes_api, messages, telegram
+from . import conditions, covers, flow, graph, handoff, hermes_api, messages, telegram
 from .asks import parse_ask
 from .inbound import apply_answer
 from .infra import OWNER_PATTERNS, InfraRecovery
@@ -43,12 +47,15 @@ from .settings import Settings
 from .store import Store
 from .chain import explain_block  # noqa: F401  (GET /chain)
 from .now_doing import summaries
-from .waits import Due, board_active, display_name, held_behind, human_block, ladder_anchor, wait_candidates
+from .project_story import stories
+from .waits import (
+    Due, board_active, display_name, held_behind, human_block, ladder_anchor, wait_candidates, wait_reason,
+)
 
 log = logging.getLogger(__name__)
 
 PLUGIN_ID = "kanban-empowered"
-TIMELINE_MAX = 20
+TIMELINE_MAX = 10  # "Coordinator acting" lists only the last 10 actions
 COMMENTS_MAX = 5
 TITLE_MAX = 120
 ERROR_MAX = 240
@@ -57,7 +64,7 @@ WHY_MAX = 200
 COMMENT_BODY_MAX = 600
 ACTIVITY_MAX = 120
 INFRA_WINDOW_S = 3600
-_ACTION_KINDS = ("human_done", "guard_release", "infra_undo", "board_status")
+_ACTION_KINDS = ("human_done", "handoff", "guard_release", "infra_undo", "board_status")
 _SENT_KINDS = ("waits", "panel")
 
 
@@ -98,12 +105,26 @@ def load_settings(api: Any = hermes_api, apply_messages: bool = True) -> Setting
     return settings
 
 
+def plugin_version() -> str:
+    """The ``version`` of this plugin's ``plugin.yaml`` (``""`` when it cannot be read)."""
+    import re
+    from pathlib import Path
+
+    try:
+        text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    m = re.search(r"^version:\s*[\"']?([^\"'\s#]+)", text, re.MULTILINE)
+    return m.group(1) if m else ""
+
+
 def settings_view(settings: Settings) -> dict:
-    """``GET /settings``: the Desktop switches and the language the plugin speaks."""
+    """``GET /settings``: the Desktop switches, the language the plugin speaks and the plugin version."""
     return {
         "show_sidebar_menu": bool(settings.show_sidebar_menu),
         "show_kanban_button": bool(settings.show_kanban_button),
         "language": messages.active_language(),
+        "version": plugin_version(),
     }
 
 
@@ -170,7 +191,8 @@ def _wait_entry(api: Any, conn: Any, store: Store, settings: Settings, now: floa
     """
     statuses = store.board_statuses() if statuses is None else statuses
     status = _status_of(board, statuses)
-    ask = parse_ask(block.reason)
+    reason, parked = wait_reason(api, conn, task.id, block)
+    ask = parse_ask(reason)
     row = store.latest_wait(board, task.id)
     if row is not None and int(row["version"]) != block.version:
         row = None  # a row of an older block (the tracker has not synced yet)
@@ -187,7 +209,9 @@ def _wait_entry(api: Any, conn: Any, store: Store, settings: Settings, now: floa
         anchor = ladder_anchor(row, statuses) if row is not None else block.started_at
         next_in = conditions._next_reminder_in(_age(now, anchor), settings, row, now, digest)
     stage = (row or {}).get("stage")
-    action = short_action(ask, block.reason, title)
+    assignee = str(getattr(task, "assignee", "") or "")
+    action = short_action(ask, reason, title, parked_by=parked)
+    route = handoff.route(store, settings, board, task, block)
     entry = {
         "kind": "human_wait",
         "board": board,
@@ -203,8 +227,9 @@ def _wait_entry(api: Any, conn: Any, store: Store, settings: Settings, now: floa
         "need": action,
         "why": _clip_to(agent_text(ask.why), WHY_MAX) if ask is not None else "",
         "next_step": _clip_to(agent_text(ask.next_step), WHY_MAX) if ask is not None and ask.next_step else "",
-        "context": messages.context_line(ask, body, action),
-        "reply_line": messages.reply_instruction(ask),
+        "context": messages.context_line(ask, body, action, parked_title=title if parked is not None else None),
+        "reply_line": messages.reply_instruction(ask, parked_by=parked, assignee=assignee),
+        "parked_by": parked,
         "options": [{"letter": k, "label": _clean(v, 120)} for k, v in (ask.options if ask is not None else ())],
         "reply_hint": reply_hint(ask),
         "stage": stage,
@@ -213,12 +238,18 @@ def _wait_entry(api: Any, conn: Any, store: Store, settings: Settings, now: floa
         "next_reminder_in_s": int(next_in),
         "next_reminder_text": natural_age(next_in) if next_in > 0 else "",
         "reminders_paused": paused,
+        "assignee": str(getattr(task, "assignee", "") or ""),
+        "route": route,
+        "route_text": handoff.reason_text(route, str(getattr(task, "assignee", "") or "")) if route else "",
+        "outside_marked": handoff.is_marked(store, board, task.id),
+        "handoff": handoff.view(store.handoff(board, task.id, int(block.version)), now),
         "_held": list(held),  # internal: the impacted-cards metric (dropped before the JSON goes out)
     }
     due = Due(
         board=board, task_id=task.id, version=int(block.version),
         owner=(row or {}).get("owner") or settings.owner_for(board), stage=stage or "reminder1", age_s=age,
-        ask=ask, held_behind=held, reason=block.reason, board_name=name, title=title, body=body,
+        ask=ask, held_behind=held, reason=reason, board_name=name, title=title, body=body,
+        parked_by=parked, assignee=assignee,
     )
     return entry, due
 
@@ -325,6 +356,29 @@ def _needs_you(api: Any, store: Store, settings: Settings, now: float, waits: li
     return sorted(out, key=_sort_key)
 
 
+def _group_covered(items: list, waits: list) -> list:
+    """Put each covered wait (``ke.covers``) under the wait that cites it: ``covers`` on that entry, its cards
+    held counted there, and no entry of its own. A covered wait whose covering entry is missing stays."""
+    by = {(w["board"], w["task_id"]): w.get("covered_by") for w in waits if w.get("covered_by")}
+    if not by:
+        return items
+    index = {(e["board"], e["task_id"]): e for e in items if e.get("kind") == "human_wait"}
+    out = []
+    for e in items:
+        cover = by.get((e["board"], e["task_id"])) if e.get("kind") == "human_wait" else None
+        parent = index.get((e["board"], cover)) if cover else None
+        if parent is None:
+            out.append(e)
+            continue
+        parent.setdefault("covers", []).append(
+            {"task_id": e["task_id"], "title": e["title"], "held_behind_count": e["held_behind_count"]}
+        )
+        held = set(parent.get("_held", ())) | {e["task_id"]} | set(e.get("_held", ()))
+        parent["_held"] = sorted(held)
+        parent["held_behind_count"] = len(held)
+    return sorted(out, key=_sort_key)
+
+
 def _last_activity(api: Any, conn: Any, task: Any, now: float) -> dict:
     """The newest comment on the card (else "started"), with the heartbeat age apart."""
     text, ts = t("ui.activity.started"), getattr(task, "started_at", None) or getattr(task, "created_at", None)
@@ -407,6 +461,9 @@ def _timeline(api: Any, store: Store, boards: list, only: Optional[str]) -> list
         if kind == "human_done":
             source = _source(a["detail"])
             detail, text = source, t("ui.timeline.human_done", source=t(f"ui.timeline.source.{source}"))
+        elif kind == "handoff":
+            source = _source(a["detail"])
+            detail, text = source, t("ui.timeline.handoff", source=t(f"ui.timeline.source.{source}"))
         elif kind == "board_status":
             detail = str(a["detail"] or "").rsplit("->", 1)[-1].strip()
             if detail not in ("active", "suspended", "done"):
@@ -538,13 +595,19 @@ def overview(settings: Settings, store: Store, now: float, board: Optional[str] 
     boards, only = _check_board(api, board)
     scope = [only] if only is not None else boards
     statuses = store.board_statuses()
+    handoff.refresh(api, store, now, scope)
     fs = conditions.fleet_status(store, now, settings=settings, api=api)
     waits = [w for w in fs["human_waits"] if w["board"] in scope]
     running_rows = [r for r in fs["running"] if r["board"] in scope]
     exhausted = InfraRecovery(settings, store, api).exhausted(now, scope)
     guards = [r for r in store.guard_alerts() if r["board"] in scope
               and now - r["first_seen"] >= settings.guard_alert_after_s]
-    items = _needs_you(api, store, settings, now, waits, exhausted, statuses, guards)
+    items = _group_covered(_needs_you(api, store, settings, now, waits, exhausted, statuses, guards), waits)
+    handed = [e for e in items if e.get("handoff") and board_active(e["board"], statuses)]
+    for e in handed:
+        e.pop("_held", None)
+    handed.sort(key=lambda e: -int(e["handoff"]["age_s"]))
+    items = [e for e in items if not (e.get("handoff") and board_active(e["board"], statuses))]
     needs = [e for e in items if board_active(e["board"], statuses)]
     suspended = [{**e, "status": e["board_status"]} for e in items if not board_active(e["board"], statuses)]
     infra = _infra(store, settings, now, exhausted, api)
@@ -560,9 +623,11 @@ def overview(settings: Settings, store: Store, now: float, board: Optional[str] 
             "needs_you": sum(1 for e in needs if e["kind"] == "human_wait"),
             "impacted_cards": len(impacted),
             "workers_running": sum(1 for r in running if r["board_status"] == "active"),
+            "handoffs": len(handed),
             "incidents": len(active_exhausted) + (1 if infra["systemic_alert_active"] else 0),
         },
         "needs_you": needs,
+        "handoffs": handed,
         "suspended": suspended,
         "running": running,
         "timeline": _timeline(api, store, boards, only),
@@ -573,6 +638,24 @@ def overview(settings: Settings, store: Store, now: float, board: Optional[str] 
             {"board": b, "board_title": display_name(api, b) or b, "status": _status_of(b, statuses)} for b in boards
         ],
     }
+
+
+FLOW_DAYS = (7, 30)
+
+
+def flow_view(settings: Settings, store: Store, now: float, board: Optional[str] = None, days: int = 7,
+              api: Any = hermes_api) -> dict:
+    """``GET /flow``: the Indicators tab (see ``ke.flow``). Suspended/done boards are left out of "all", as in
+    the main tab's counters; LookupError for an unknown board, ValueError for a window not in ``FLOW_DAYS``."""
+    if days not in FLOW_DAYS:
+        raise ValueError(days)
+    boards, only = _check_board(api, board)
+    if only is not None:
+        scope = [only]
+    else:
+        statuses = store.board_statuses()
+        scope = [b for b in boards if board_active(b, statuses)]
+    return {**flow.flow(settings, store, now, scope, days, api=api), "board": only or "all"}
 
 
 def count(settings: Settings, now: float, api: Any = hermes_api, store: Optional[Store] = None) -> dict:
@@ -589,9 +672,13 @@ def count(settings: Settings, now: float, api: Any = hermes_api, store: Optional
             continue
         try:
             with api.connect(board) as conn:
+                found = {}
                 for task in wait_candidates(api, conn):
-                    if human_block(task, api.events(conn, task.id), settings) is not None:
-                        n += 1
+                    block = human_block(task, api.events(conn, task.id), settings)
+                    if block is not None and (store is None or store.handoff(board, task.id, block.version) is None):
+                        found[task.id] = task
+                covered = covers.covered_map(api, conn, found) if len(found) > 1 else {}
+                n += sum(1 for tid in found if tid not in covered)
         except Exception:
             continue
     return {"needs_you": n, "generated_at": int(now)}
@@ -604,6 +691,26 @@ def _comments(api: Any, conn: Any, task_id: str, now: float) -> list:
          "age_s": _age(now, c.created_at)}
         for c in rows
     ]
+
+
+def graph_view(settings: Settings, now: float, board: str, api: Any = hermes_api) -> dict:
+    """``GET /graph``: the project map of one board (see ``ke.graph``). LookupError for an unknown board."""
+    return graph.graph(settings, now, board, api)
+
+
+def project_story(settings: Settings, store: Store, now: float, board: str, api: Any = hermes_api) -> dict:
+    """``GET /story``: the "Explain this project's blocks" story of one board's needs-you cards (see
+    ``ke.project_story``). LookupError for an unknown board."""
+    if board in (None, "", "all"):
+        raise LookupError(board)
+    view = overview(settings, store, now, board=board, api=api)
+    items = view["needs_you"] or [e for e in view["suspended"] if e["board"] == board]
+    return stories.get(api, board, items, now)
+
+
+def card_view(board: str, task_id: str, api: Any = hermes_api) -> dict:
+    """``GET /card``: one card for the map's read-only panel. LookupError for an unknown board or card."""
+    return graph.card_detail(board, task_id, api)
 
 
 def item(settings: Settings, store: Store, now: float, board: str, task_id: str, api: Any = hermes_api) -> dict:
@@ -622,6 +729,9 @@ def item(settings: Settings, store: Store, now: float, board: str, task_id: str,
             entry, due = _wait_entry(api, conn, store, settings, now, board, task, block, statuses)
             entry.pop("_held", None)
             entry["reminder_text"] = messages.render_wait_item(due)
+            by = covers.covering(api, conn, settings, task_id)
+            other = api.task(conn, by) if by else None
+            entry["covered_by"] = {"task_id": by, "title": str(getattr(other, "title", "") or by)} if by else None
         else:
             rows = [r for r in InfraRecovery(settings, store, api).exhausted(now, [board]) if r["task_id"] == task_id]
             if not rows:
@@ -646,6 +756,7 @@ def answer(
     text: Optional[str] = None,
     option: Optional[str] = None,
     api: Any = hermes_api,
+    force_worker: bool = False,
 ) -> dict:
     """``POST /answer``: the owner's answer typed in the Desktop drawer, classified and applied exactly like
     a Telegram reply (option letter / confirmation / negation = note only / any other text = the answer).
@@ -658,8 +769,10 @@ def answer(
     human waits: a breaker park, a non-human block kind, a card resolved elsewhere or an unknown card is
     ``not_found``. The version check stays in ``apply_answer`` (``changed`` for a re-blocked card).
 
-    ``result``: ``resolved`` | ``noted`` | ``ambiguous`` | ``changed`` | ``not_found`` | ``error`` (an
-    exception while resolving; the message is the translated "something went wrong" text).
+    ``result``: ``resolved`` | ``handed_off`` | ``noted`` | ``ambiguous`` | ``changed`` | ``not_found`` | ``error``
+    (an exception while resolving; the message is the translated "something went wrong" text). ``handed_off``
+    (a card a worker cannot run, ``ke.handoff``) comes with ``instruction``, the text to send in a Hermes chat
+    session; ``force_worker`` is the owner's "unblock for a worker anyway".
     """
     def not_found() -> dict:
         return {"result": "not_found", "message": t("ui.answer.not_found"), "overview_item_removed": False,
@@ -677,13 +790,30 @@ def answer(
         detail="desktop",
         resolved_comment=lambda said: t("inbound.comment.desktop", text=said),
         note_comment=lambda said: t("inbound.comment.note_desktop", text=said),
+        settings=settings, requested_by="desktop", force_worker=force_worker,
     )
     return {
         "result": outcome.result,
         "message": outcome.message,
-        "overview_item_removed": outcome.result == "resolved",
+        "overview_item_removed": outcome.result in ("resolved", "handed_off"),
         "held_behind_count": len(outcome.held),
+        "instruction": outcome.instruction,
+        "reason": outcome.reason,
     }
+
+
+def set_outside(settings: Settings, store: Store, now: float, board: str, task_id: str, on: bool,
+                api: Any = hermes_api) -> dict:
+    """``POST /outside``: the Desktop toggle "run outside a worker" of a card (plugin Store only). LookupError for
+    an unknown board or card."""
+    if board not in _boards(api):
+        raise LookupError(board)
+    with api.connect(board) as conn:
+        if api.task(conn, task_id) is None:
+            raise LookupError(task_id)
+    handoff.set_marked(store, board, task_id, bool(on), int(now))
+    store.log_action(board, task_id, "outside_mark", f"desktop:{'on' if on else 'off'}", int(now))
+    return {"ok": True, "outside": bool(on)}
 
 
 def set_board_status(

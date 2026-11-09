@@ -15,7 +15,7 @@ import logging
 import time
 from typing import Any, Callable, Optional
 
-from . import hermes_api, panel
+from . import handoff, hermes_api, panel
 from . import messages as msgs
 from .guards_watch import GuardWatch
 from .infra import InfraRecovery
@@ -28,7 +28,7 @@ from .waits import Due, WaitTracker
 log = logging.getLogger(__name__)
 
 EVAL_INTERVAL_S = 30
-STEP_ORDER = ("waits", "guards", "infra", "panel")
+STEP_ORDER = ("waits", "handoffs", "guards", "infra", "panel")
 MAX_MESSAGES_PER_PASS = 3  # Telegram messages per recipient per evaluation (tick time is bounded)
 TEMPLATE_KEY = "template_version"  # kv: the reminder layout version (messages.MESSAGE_TEMPLATE_VERSION) in use
 VETO_RETRY_S = 600  # back-off between failed attempts to send a setup alert (veto hooks, escalation contact)
@@ -74,6 +74,7 @@ class Coordinator:
         self._tg_retry_at = 0.0  # no Telegram attempt before this time (transport back-off)
         self._now = 0.0  # time of the evaluation in progress
         self.register_step("waits", self._waits_step)
+        self.register_step("handoffs", self._handoffs_step)
         self.register_step("guards", self._guards_step)
         self.register_step("infra", self._infra_step)
         self.register_step("panel", self.update_panel)
@@ -196,6 +197,50 @@ class Coordinator:
             "escalation_no_target", now,
             sent_key="setup_escalation_no_target_sent", try_key="setup_escalation_no_target_try",
         )
+
+    # -- handoffs to an interactive session ------------------------------------------
+    def _handoffs_step(self, now: float) -> None:
+        """Follow the open handoffs (received / closed) and alert the owner about the ones nobody picked up.
+
+        Marked alerted only after the message went out; bounded by ``MAX_MESSAGES_PER_PASS`` per recipient.
+        """
+        handoff.refresh(self.api, self.store, now)
+        due = handoff.due_alerts(self.store, self.settings, now)
+        if not due or not self._telegram_ready():
+            return
+        counts: dict[str, int] = {}
+        for row in due:
+            if self._tg_down:
+                break
+            owner = self.settings.owner_for(row["board"])
+            chat_id = self._owner_chat(owner)
+            if chat_id is None or counts.get(owner, 0) >= MAX_MESSAGES_PER_PASS:
+                continue
+            try:
+                with self.api.connect(row["board"]) as conn:
+                    task = self.api.task(conn, row["task_id"])
+                title = str(getattr(task, "title", "") or "")
+            except Exception:
+                title = ""
+            name = msgs.board_title(row["board"], self._board_name(row["board"]))
+            counts[owner] = counts.get(owner, 0) + 1
+            try:
+                message_id = self._tg_send(chat_id, handoff.render_alert(row, name, title, now))
+            except Exception as exc:
+                self._log_send_failure(owner, chat_id, exc)
+                if self._send_ends_pass(exc):
+                    break
+                continue
+            # kind "handoff": the reply handler only resolves "waits" and "panel", so a reply here goes to the agent
+            self._record_sent(message_id, chat_id, "handoff", [{"board": row["board"], "task_id": row["task_id"]}], now)
+            self.store.mark_handoff_alerted(row["board"], row["task_id"], row["version"], int(now))
+
+    def _board_name(self, board: str) -> str:
+        try:
+            fn = getattr(self.api, "board_name", None)
+            return str(fn(board) or "") if fn is not None else ""
+        except Exception:
+            return ""
 
     # -- respawn guards ------------------------------------------------------------
     def _guards_step(self, now: float) -> None:

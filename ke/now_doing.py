@@ -8,6 +8,7 @@ is no summary (first read, no model, a failed call) the row shows the agent's ow
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import logging
 import threading
@@ -79,7 +80,9 @@ class Summaries:
                 entry.update(running=True, tried_at=now)
             text = entry["text"]
         if due:
-            threading.Thread(target=self._refresh, args=(api, entry, title, lines, fingerprint),
+            # copy_context: Hermes binds the profile's secret scope in a ContextVar, which a bare thread loses
+            threading.Thread(target=contextvars.copy_context().run,
+                             args=(self._refresh, api, entry, title, lines, fingerprint),
                              name="ke-now-doing", daemon=True).start()
         if text:
             return {"text": text, "ai": True, "age_s": age_s}

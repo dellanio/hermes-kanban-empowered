@@ -1342,14 +1342,15 @@ def test_a_failing_migration_step_leaves_nothing_behind(tmp_path, monkeypatch):
 
     s = _store(tmp_path)
     s.close()
-    broken = store_mod._MIGRATIONS + ((3, "CREATE TABLE half_done (x INTEGER); THIS IS NOT SQL;"),)
+    nxt = store_mod.SCHEMA_VERSION + 1
+    broken = store_mod._MIGRATIONS + ((nxt, "CREATE TABLE half_done (x INTEGER); THIS IS NOT SQL;"),)
     monkeypatch.setattr(store_mod, "_MIGRATIONS", broken)
-    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", 3)
+    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", nxt)
     with pytest.raises(sqlite3.OperationalError):
         store_mod.Store(tmp_path / "state" / "state.db")
     raw = sqlite3.connect(str(tmp_path / "state" / "state.db"))
     try:
-        assert raw.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == nxt - 1
         assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'half_done'").fetchone() is None
     finally:
         raw.close()
@@ -1362,9 +1363,10 @@ def test_concurrent_opens_apply_a_non_idempotent_step_once(tmp_path, monkeypatch
 
     s = _store(tmp_path)
     s.close()
-    steps = store_mod._MIGRATIONS + ((3, "ALTER TABLE kv ADD COLUMN note TEXT;"),)
+    nxt = store_mod.SCHEMA_VERSION + 1
+    steps = store_mod._MIGRATIONS + ((nxt, "ALTER TABLE kv ADD COLUMN note TEXT;"),)
     monkeypatch.setattr(store_mod, "_MIGRATIONS", steps)
-    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", 3)
+    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", nxt)
     barrier = threading.Barrier(8)
     errors, stores = [], []
 
@@ -1383,7 +1385,7 @@ def test_concurrent_opens_apply_a_non_idempotent_step_once(tmp_path, monkeypatch
     assert errors == []
     cols = [r["name"] for r in stores[0].conn.execute("PRAGMA table_info(kv)").fetchall()]
     assert cols.count("note") == 1
-    assert stores[0].conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert stores[0].conn.execute("PRAGMA user_version").fetchone()[0] == nxt
     for st in stores:
         st.close()
 

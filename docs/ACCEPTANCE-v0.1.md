@@ -5,7 +5,7 @@ Observed at the factory (Windows, 17 profiles) on 2026-10-31 and 2026-11-01.
 | Item | Result | Evidence / notes |
 |---|---|---|
 | Reminder on schedule | PASS | Test board `ke-aceite`, card `t_1fca668b` blocked at 23:38; first reminder (stage `reminder1`) sent 30 min later (Telegram msg 6823). |
-| Telegram reply "feito" (idle session) | PASS | Card unblocked; comment "unblocked via Telegram by Dell (6802889854): feito"; audit action `human_done`. |
+| Telegram reply "feito" (idle session) | PASS | Card unblocked; comment "unblocked via Telegram by Dell (123456789): feito"; audit action `human_done`. |
 | Pinned live panel: publish and edit in place | PASS | Published and edited in place (msg 6813). |
 | Pinned live panel: recreation after manual deletion | NOT TESTED | Follow-up. |
 | `explain` on a blocked card | PASS | Dependencies, guard, live, fresh and wait rows on the live system. |

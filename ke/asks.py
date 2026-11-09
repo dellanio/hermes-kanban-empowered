@@ -46,13 +46,34 @@ _LABELS = {
     "next_step": ("próximo passo", "proximo passo", "next step"),
     "options": ("opções", "opcoes", "options"),
 }
-_LINE_RE = re.compile(
-    r"^\s*(?P<label>"
-    + "|".join(re.escape(l) for labels in _LABELS.values() for l in labels)
-    + r")\s*:\s*(?P<value>.*?)\s*$",
-    re.IGNORECASE,
-)
-_FIELD_OF = {label: field for field, labels in _LABELS.items() for label in labels}
+_PARSERS: dict = {}  # language -> (line regex, label -> field)
+
+
+def _parser():
+    """The label regex for the active plugin language: the built-in English and Portuguese labels plus the
+    locale's own ``ask.labels.<field>`` ("label|label"), so a translation brings its labels with it."""
+    labels = {field: list(names) for field, names in _LABELS.items()}
+    lang = ""
+    try:
+        from .messages import active_language, t
+
+        lang = active_language()
+        if lang in _PARSERS:
+            return _PARSERS[lang]
+        for field in labels:
+            key = f"ask.labels.{field}"
+            extra = t(key)
+            if extra and extra != key:
+                labels[field] += [x.strip().lower() for x in str(extra).split("|") if x.strip()]
+    except Exception:
+        pass
+    every = sorted({l for names in labels.values() for l in names}, key=len, reverse=True)
+    line_re = re.compile(
+        r"^\s*(?P<label>" + "|".join(re.escape(l) for l in every) + r")\s*:\s*(?P<value>.*?)\s*$", re.IGNORECASE
+    )
+    field_of = {l: field for field, names in labels.items() for l in names}
+    _PARSERS[lang] = (line_re, field_of)
+    return line_re, field_of
 # "A — text", "A – text", "A - text", "A) text", "A: text" (one letter, a separator, the label)
 OPTION_RE = re.compile(r"^\s*(?P<letter>[A-Za-z])\s*[—–\-:)]\s*(?P<label>\S.*?)\s*$")
 
@@ -65,10 +86,11 @@ def parse_ask(reason) -> Ask | None:
     options: list[tuple[str, str]] = []
     in_options = False
     seen_options = False
+    line_re, field_of = _parser()
     for line in reason.splitlines():
-        m = _LINE_RE.match(line)
+        m = line_re.match(line)
         if m:
-            field = _FIELD_OF[m.group("label").lower()]
+            field = field_of[m.group("label").lower()]
             value = m.group("value")
             in_options = False
             if field == "options":

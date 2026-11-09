@@ -550,11 +550,13 @@ def test_cli_done_is_wired_in_the_parser(env, monkeypatch):
     from ke import cli
 
     seen = {}
-    monkeypatch.setattr(cli, "run_done", lambda s, card, board: seen.update(card=card, board=board) or 0)
+    monkeypatch.setattr(cli, "run_done",
+                        lambda s, card, board, worker=False: seen.update(card=card, board=board, worker=worker) or 0)
     parser = argparse.ArgumentParser()
     cli.setup(parser)
     assert cli.run(parser.parse_args(["done", "t_1", "--board", "b"])) == 0
-    assert seen == {"card": "t_1", "board": "b"}
+    assert seen == {"card": "t_1", "board": "b", "worker": False}
+    assert cli.run(parser.parse_args(["done", "t_1", "--worker"])) == 0 and seen["worker"] is True
 
 
 # -- a breaker re-park is a new block (final review I-1) ------------------------------

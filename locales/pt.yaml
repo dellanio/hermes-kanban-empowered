@@ -157,6 +157,8 @@ kanban_empowered.status.watch.hint: "Atualizando a cada {n} s. Ctrl+C para sair.
 kanban_empowered.status.watch.error: "Não consegui ler o estado: {error}"
 kanban_empowered.guard.block: "kanban-empowered: bloqueio esperando pessoa precisa do pedido estruturado.\n{template}"
 kanban_empowered.guard.template: "Use estas linhas no motivo do bloqueio; as três primeiras são obrigatórias:\nPreciso: <a ação que você precisa da pessoa, no máximo duas frases, sem ids de card>\nPor quê: <por que o trabalho não avança sem isso, uma frase curta>\nComo responder: <a palavra que a pessoa deve responder, ex.: responda 'feito'>\nAssunto: <opcional: um tema curto mostrado ao lado do nome do quadro>\nPróximo passo: <opcional: o que você fará depois da resposta>\nOpções: <opcional: uma escolha por linha abaixo>\nA — <primeira escolha>\nB — <segunda escolha>"
+kanban_empowered.guard.review_implementer: "kanban-empowered: este card tem revisões e quem implementa não o conclui. Peça revisão com kanban_request_review a {name} em vez de concluir."
+kanban_empowered.guard.review_middle: "kanban-empowered: este card tem revisões e você não é o último revisor. Repasse com kanban_request_changes(reason=\"QA aprovado — segue para {name}\") em vez de concluir."
 kanban_empowered.config.head: "⚙️ KANBAN · CONFIGURAÇÃO"
 kanban_empowered.config.veto: "👉 Reaplique o patch dos hooks de veto do kanban neste Hermes e confira com: hermes kanban-empowered doctor\nAté lá as travas rodam só em modo cooperativo."
 kanban_empowered.config.escalation_no_chat: "👉 Cadastre o chat id do Telegram do contato de escalada (telegram.owner_ids).\nEle está configurado, mas sem chat id; as escaladas não chegam a mais ninguém."

@@ -268,6 +268,8 @@ class Settings:
     escalate_to: str | None = None
     human_kinds: tuple[str, ...] = ("needs_input", "capability")
     require_structured_ask: bool = True
+    # a card whose body names its reviewers ("Reviews: a -> b") is completed only by the last one
+    enforce_review_chain: bool = False
     guard_alert_after_s: int = 1800
     # profiles whose cards never go back to a worker: an answer hands them off to an interactive session
     outside_worker_profiles: tuple[str, ...] = ()
@@ -377,6 +379,7 @@ class Settings:
             escalate_to=str(escalate_to) if escalate_to else None,
             human_kinds=_strs(human_kinds) if human_kinds is not None else defaults.human_kinds,
             require_structured_ask=flag("waits.require_structured_ask", "require_structured_ask"),
+            enforce_review_chain=flag("guards.review_chain", "enforce_review_chain"),
             guard_alert_after_s=dur("guards.alert_after", "guard_alert_after_s"),
             outside_worker_profiles=_strs(outside) if outside is not None else defaults.outside_worker_profiles,
             handoff_alert_s=dur("waits.handoff_alert", "handoff_alert_s"),
@@ -419,6 +422,7 @@ class Settings:
             "waits.handoff_alert",
             "waits.handoff_repeat",
             "guards.alert_after",
+            "guards.review_chain",
             "infra_failures.undo_budget",
             "infra_failures.alert_count",
             "infra_failures.alert_window",

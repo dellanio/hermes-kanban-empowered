@@ -33,13 +33,63 @@ def _block_message() -> str:
         return _FALLBACK_MESSAGE
 
 
-def pre_tool_call(tool_name, args=None, settings=None, **kw):
-    if tool_name != "kanban_block":
+def _review_message(kind: str, name: str) -> str:
+    """The veto text for a ``kanban_complete`` that skips the card's review chain."""
+    try:
+        from .messages import t
+
+        return t("guard.review_" + kind, name=name)
+    except Exception:
+        if kind == "middle":
+            return ("kanban-empowered: this card has reviews and you are not the last reviewer. "
+                    f'Hand it on with kanban_request_changes(reason="approved, on to {name}") instead of completing it.')
+        return ("kanban-empowered: this card has reviews; the implementer does not complete it. "
+                f"Ask for review with kanban_request_review to {name} instead of completing it.")
+
+
+def current_task_context(args):
+    """(card body, profile) of the card this dispatched worker owns; (None, None) outside a worker."""
+    import os
+
+    tid = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+    profile = os.environ.get("HERMES_PROFILE", "").strip() or None
+    if not tid or not profile:
+        return None, None
+    if isinstance(args, dict) and args.get("task_id") not in (None, "", tid):
+        return None, None  # another card: Hermes' own ownership check answers that one
+    from hermes_cli import kanban_db as _kb
+    from hermes_cli import kanban_db_connect as _kbc
+
+    with _kbc.connect_closing() as conn:
+        task = _kb.get_task(conn, tid)
+    body = getattr(task, "body", None) if task is not None else None
+    return body, profile
+
+
+def _review_chain_veto(args, settings, task_context):
+    if not getattr(settings, "enforce_review_chain", False):
+        return None
+    try:
+        from .review_chain import parse, verdict
+
+        body, profile = (task_context or current_task_context)(args)
+        found = verdict(parse(body), profile)
+    except Exception:
+        return None  # never wedge a worker on a read error: this guard fails open
+    if found is None:
+        return None
+    return {"action": "block", "message": _review_message(*found)}
+
+
+def pre_tool_call(tool_name, args=None, settings=None, task_context=None, **kw):
+    if tool_name not in ("kanban_block", "kanban_complete"):
         return None
     if settings is None:
         from .settings import Settings
 
         settings = Settings.from_mapping({})
+    if tool_name == "kanban_complete":
+        return _review_chain_veto(args, settings, task_context)
     if not settings.require_structured_ask:
         return None
     if not isinstance(args, dict):

@@ -193,6 +193,12 @@ EN: dict[str, str] = {
     "status.watch.error": "Could not read the state: {error}",
     # agent-facing: the worker guard's veto of an unstructured human block
     "guard.block": "kanban-empowered: a block that waits on a person needs a structured ask.\n{template}",
+    # agent-facing: the worker guard's veto of a kanban_complete that skips the card's review chain
+    "guard.review_implementer": ("kanban-empowered: this card has reviews; the implementer does not complete it. "
+                                 "Ask for review with kanban_request_review to {name} instead of completing it."),
+    "guard.review_middle": ("kanban-empowered: this card has reviews and you are not the last reviewer. "
+                            "Hand it on with kanban_request_changes(reason=\"approved, on to {name}\") "
+                            "instead of completing it."),
     "guard.template": (
         "Use these lines in the block reason; the first three are required:\n"
         "Need: <the action you need from the person, at most two sentences, no card ids>\n"

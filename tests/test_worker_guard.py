@@ -78,3 +78,69 @@ def test_guard_tool_name_non_str(S):
 def test_guard_without_settings_uses_defaults():
     r = pre_tool_call("kanban_block", {"reason": "x"})
     assert r["action"] == "block"
+
+
+# -- review chain: a card with a "Reviews:" line is completed only by its last reviewer ---------------
+CHAIN = "Faça X.\nRevisões: verificador → revisor.\n"
+
+
+def _ctx(body, profile):
+    return lambda args: (body, profile)
+
+
+def test_review_chain_vetoes_implementer_complete(S):
+    r = pre_tool_call("kanban_complete", {"summary": "pronto"}, settings=S(enforce_review_chain=True),
+                      task_context=_ctx(CHAIN, "builder"))
+    assert r["action"] == "block"
+    assert "kanban_request_review" in r["message"] and "verificador" in r["message"]
+
+
+def test_review_chain_vetoes_middle_reviewer_and_names_next(S):
+    r = pre_tool_call("kanban_complete", {}, settings=S(enforce_review_chain=True),
+                      task_context=_ctx(CHAIN, "verificador"))
+    assert r["action"] == "block"
+    assert "kanban_request_changes" in r["message"] and "revisor" in r["message"]
+
+
+def test_review_chain_allows_last_reviewer(S):
+    assert pre_tool_call("kanban_complete", {}, settings=S(enforce_review_chain=True),
+                         task_context=_ctx(CHAIN, "revisor")) is None
+
+
+@pytest.mark.parametrize("body", ["sem linha", "Reviews: none", "Revisões: nenhuma.", "", None, 7])
+def test_review_chain_ignores_cards_without_chain(S, body):
+    assert pre_tool_call("kanban_complete", {}, settings=S(enforce_review_chain=True),
+                         task_context=_ctx(body, "builder")) is None
+
+
+def test_review_chain_accepts_ascii_arrows_and_english_marker(S):
+    body = "Reviews: verificador -> designer, revisor"
+    s = S(enforce_review_chain=True)
+    assert pre_tool_call("kanban_complete", {}, settings=s, task_context=_ctx(body, "designer"))["action"] == "block"
+    assert pre_tool_call("kanban_complete", {}, settings=s, task_context=_ctx(body, "revisor")) is None
+
+
+def test_review_chain_off_by_default_and_other_tools_pass(S):
+    assert pre_tool_call("kanban_complete", {}, settings=S(), task_context=_ctx(CHAIN, "builder")) is None
+    s = S(enforce_review_chain=True)
+    assert pre_tool_call("kanban_request_review", {}, settings=s, task_context=_ctx(CHAIN, "builder")) is None
+
+
+def test_review_chain_never_raises_and_fails_open_on_context_error(S):
+    def boom(args):
+        raise RuntimeError("db locked")
+    s = S(enforce_review_chain=True)
+    assert pre_tool_call("kanban_complete", {}, settings=s, task_context=boom) is None
+    assert pre_tool_call("kanban_complete", {}, settings=s, task_context=_ctx(CHAIN, None)) is None
+
+
+def test_review_chain_message_follows_the_language(S, pt_br):  # noqa: F811
+    r = pre_tool_call("kanban_complete", {}, settings=S(enforce_review_chain=True),
+                      task_context=_ctx(CHAIN, "builder"))
+    assert r["message"].startswith("kanban-empowered: este card tem revisões")
+
+
+def test_review_chain_setting_parses_from_config():
+    from ke.settings import Settings
+    assert Settings.from_mapping({}).enforce_review_chain is False
+    assert Settings.from_mapping({"guards": {"review_chain": True}}).enforce_review_chain is True

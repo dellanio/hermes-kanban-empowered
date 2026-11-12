@@ -57,16 +57,84 @@ def current_task_context(args):
         return None, None
     if isinstance(args, dict) and args.get("task_id") not in (None, "", tid):
         return None, None  # another card: Hermes' own ownership check answers that one
-    from hermes_cli import kanban_db as _kb
-    from hermes_cli import kanban_db_connect as _kbc
+    from .hermes_api import worker_task
 
-    with _kbc.connect_closing() as conn:
-        task = _kb.get_task(conn, tid)
+    task = worker_task(tid)
     body = getattr(task, "body", None) if task is not None else None
     return body, profile
 
 
-def _review_chain_veto(args, settings, task_context):
+def current_gate_record(args):
+    """Gate record of the dispatched worker's card workspace (see ``ke.gate``); None when unknown."""
+    import os
+
+    tid = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+    if not tid:
+        return None
+    from .hermes_api import worker_task
+
+    from .gate import record
+
+    task = worker_task(tid)
+    return record(getattr(task, "workspace_path", None) if task is not None else None)
+
+
+def _gate_message(key: str, **kw) -> str:
+    try:
+        from .messages import t
+
+        return t("guard." + key, **kw)
+    except Exception:
+        if key == "gate_failed":
+            return ("kanban-empowered: this card requires a passing gate and the gate for this commit is red "
+                    f"({kw.get('reasons', '')}). Fix it on this card, run the gate again, then ask for review.")
+        return ("kanban-empowered: this card requires the automatic gate. Commit, run the project's gate script on "
+                "this commit, then ask for review.")
+
+
+def _is_implementer(body, profile) -> bool:
+    from .review_chain import parse as parse_chain
+
+    return not (isinstance(profile, str) and profile.strip().lower() in parse_chain(body))
+
+
+def _gate_veto(args, settings, task_context, gate_record):
+    """Veto ``kanban_request_review`` by the implementer when the card's gate is missing or red (fails open)."""
+    if not getattr(settings, "enforce_gate", False):
+        return None
+    try:
+        from .gate import green, parse
+
+        body, profile = (task_context or current_task_context)(args)
+        required, _ = parse(body)
+        if not required or not _is_implementer(body, profile):
+            return None
+        rec = (gate_record or current_gate_record)(args)
+    except Exception:
+        return None
+    if rec is None:
+        return {"action": "block", "message": _gate_message("gate_missing")}
+    if not green(rec):
+        reasons = "; ".join(str(r) for r in (rec.get("reasons") or [])[:3]) or str(rec.get("status"))
+        return {"action": "block", "message": _gate_message("gate_failed", reasons=reasons)}
+    return None
+
+
+def _auto_approved(args, settings, task_context, gate_record) -> bool:
+    """True when the card allows automatic approval and the gate for its commit decided ``auto``."""
+    if not getattr(settings, "enforce_gate", False):
+        return False
+    try:
+        from .gate import auto, parse
+
+        body, _ = (task_context or current_task_context)(args)
+        required, allowed = parse(body)
+        return bool(required and allowed and auto((gate_record or current_gate_record)(args)))
+    except Exception:
+        return False
+
+
+def _review_chain_veto(args, settings, task_context, gate_record=None):
     if not getattr(settings, "enforce_review_chain", False):
         return None
     try:
@@ -78,18 +146,22 @@ def _review_chain_veto(args, settings, task_context):
         return None  # never wedge a worker on a read error: this guard fails open
     if found is None:
         return None
+    if found[0] == "implementer" and _auto_approved(args, settings, task_context, gate_record):
+        return None  # small change the gate approved on its own, on a card that allows it
     return {"action": "block", "message": _review_message(*found)}
 
 
-def pre_tool_call(tool_name, args=None, settings=None, task_context=None, **kw):
-    if tool_name not in ("kanban_block", "kanban_complete"):
+def pre_tool_call(tool_name, args=None, settings=None, task_context=None, gate_record=None, **kw):
+    if tool_name not in ("kanban_block", "kanban_complete", "kanban_request_review"):
         return None
     if settings is None:
         from .settings import Settings
 
         settings = Settings.from_mapping({})
+    if tool_name == "kanban_request_review":
+        return _gate_veto(args, settings, task_context, gate_record)
     if tool_name == "kanban_complete":
-        return _review_chain_veto(args, settings, task_context)
+        return _review_chain_veto(args, settings, task_context, gate_record)
     if not settings.require_structured_ask:
         return None
     if not isinstance(args, dict):

@@ -199,6 +199,11 @@ EN: dict[str, str] = {
     "guard.review_middle": ("kanban-empowered: this card has reviews and you are not the last reviewer. "
                             "Hand it on with kanban_request_changes(reason=\"approved, on to {name}\") "
                             "instead of completing it."),
+    # agent-facing: the worker guard's veto of a kanban_request_review without a passing gate
+    "guard.gate_missing": ("kanban-empowered: this card requires the automatic gate. Commit, run the project's gate "
+                           "script on this commit, then ask for review."),
+    "guard.gate_failed": ("kanban-empowered: this card requires a passing gate and the gate for this commit is red "
+                          "({reasons}). Fix it on this card, run the gate again, then ask for review."),
     "guard.template": (
         "Use these lines in the block reason; the first three are required:\n"
         "Need: <the action you need from the person, at most two sentences, no card ids>\n"

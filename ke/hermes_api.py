@@ -118,6 +118,12 @@ def task(conn: sqlite3.Connection, tid: str):
     return _kb.get_task(conn, tid)
 
 
+def worker_task(tid: str):
+    """The card a dispatched worker owns, read from the worker's own board (HERMES_KANBAN_DB/BOARD)."""
+    with _kbc.connect_closing() as conn:
+        return _kb.get_task(conn, tid)
+
+
 def events(conn: sqlite3.Connection, tid: str) -> list:
     return _kb.list_events(conn, tid)
 

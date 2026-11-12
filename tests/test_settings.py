@@ -106,7 +106,7 @@ SECTION_8 = {
               "require_structured_ask": False,
               "human_kinds": ["needs_input", "approval"],
               "outside_worker_profiles": ["desk"], "handoff_alert": "5m", "handoff_repeat": "2h"},
-    "guards": {"alert_after": "15m", "review_chain": True},
+    "guards": {"alert_after": "15m", "review_chain": True, "gate": True},
     "infra_failures": {"undo_budget": {"count": 5, "window": "12h"},
                        "alert_count": 7, "alert_window": "2h", "patterns": ["boom", "kaput"]},
     "quota": {"groups": {"anthropic-principal": ["builder"]}, "backoff": ["5m"], "max_wait": "30m"},

@@ -189,6 +189,37 @@ def test_main_tab_order_is_metrics_then_map_then_two_columns():
     assert main.index("className: 'ke-metrics'") < main.index("jsx(ProjectMap,") < main.index("className: 'ke-cols'")
 
 
+# -- next cards ----------------------------------------------------------------------------------
+def test_next_cards_sit_right_below_running_now():
+    cols = _main_tab()[_main_tab().index("className: 'ke-cols'"):]
+    right = cols.split("className: 'ke-col'")[2]
+    assert right.index("jsx(Running,") < right.index("jsx(UpNext,") < right.index("jsx(Timeline,")
+    assert _main_tab().count("jsx(UpNext,") == 1
+
+
+def test_next_cards_lane_runs_top_to_bottom_in_the_narrow_column():
+    src = _source()
+    lane = re.search(r"\.ke-next-lane \{[^}]*\}", src).group(0)
+    assert "flex-direction: column" in lane and "overflow-x" not in lane
+    assert "className: 'ke-next-arrow', 'aria-hidden': 'true', children: '↓'" in src
+
+
+def test_next_cards_are_read_only_and_poll_only_when_seen_with_a_project():
+    src = _source()
+    i = src.index("function UpNext(")
+    body = src[i:src.index("\nfunction ", i + 1)]
+    assert "'/upcoming?board='" in src and "useUpcoming(" in body and "useInView(" in body
+    assert not re.search(r"method:\s*'(POST|PUT|PATCH|DELETE)'[^\n]*upcoming", src)
+    assert "MapCardPanel" in body  # a click opens the same read-only card panel as the map
+
+
+def test_every_next_cards_string_is_in_the_catalog():
+    from ke import messages
+
+    used = {k for k in re.findall(r"'(ui\.next\.[a-z_.]+)'", _source()) if not k.endswith(".")}
+    assert {"ui.next.title", "ui.next.forecast", "ui.next.behind"} <= used <= set(messages.EN)
+
+
 def test_left_column_is_needs_you_and_right_column_running_coordinator_infra():
     cols = _main_tab()[_main_tab().index("className: 'ke-cols'"):]
     left, right = cols.split("className: 'ke-col'")[1:3]

@@ -30,8 +30,11 @@ def parse(body) -> tuple[bool, bool]:
 
 def _git(repo: Path, *args: str) -> str | None:
     try:
+        # stdin=DEVNULL: inside a Hermes managed worker on Windows the inherited stdin is the worker's control
+        # pipe and git never returns on it; the timeout then kills only the wrapper and run() waits forever.
         r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                           errors="replace", timeout=20, stdin=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout if r.returncode == 0 else None

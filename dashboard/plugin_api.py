@@ -17,6 +17,7 @@ Routes:
     GET  /item?board=&task_id=         -> one needs-you entry + reminder text, conditions, comments
     GET  /chain?board=&task_id=        -> the cards a blocked card holds back, level by level
     GET  /graph?board=<slug>           -> the project map: up to 100 cards, links, levels and timeline periods
+    GET  /upcoming?board=<slug>        -> the next cards Hermes is expected to run on one board (a forecast)
     GET  /card?board=&task_id=         -> one card for the map's read-only panel
     GET  /story?board=<slug>           -> {state: empty|working|ready|error, text, age_s}: the model's account
                                           of every card of the project that waits on you
@@ -230,6 +231,15 @@ def get_graph(board: str = Query(..., max_length=64)) -> dict:
     dashboard, settings, _store = _context()
     try:
         return dashboard.graph_view(settings, time.time(), board)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not_found")
+
+
+@router.get("/upcoming")
+def get_upcoming(board: str = Query(..., max_length=64)) -> dict:
+    dashboard, settings, _store = _context()
+    try:
+        return dashboard.upcoming_view(settings, time.time(), board)
     except LookupError:
         raise HTTPException(status_code=404, detail="not_found")
 

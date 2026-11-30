@@ -652,6 +652,34 @@ def test_graph_rejects_an_oversized_board_name(client):
     assert client.get(PREFIX + "/graph", params={"board": "x" * 65}).status_code == 422
 
 
+@pytest.fixture
+def _fresh_upcoming():
+    from ke import upcoming
+
+    upcoming.clear_cache()
+    yield
+    upcoming.clear_cache()
+
+
+def test_upcoming_route_returns_the_next_cards(client, _fresh_upcoming):
+    with _conn() as conn:
+        a = create_task(conn, title="first", assignee="dev")
+        create_task(conn, title="second", parents=[a])
+    r = client.get(PREFIX + "/upcoming", params={"board": "default"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["board"] == "default" and [e["id"] for e in body["next"]][0] == a
+    assert {"running", "next", "more", "behind_blocked", "generated_at", "board_name"} <= set(body)
+
+
+def test_upcoming_requires_a_real_board(client, _fresh_upcoming):
+    assert client.get(PREFIX + "/upcoming").status_code == 422
+    assert client.get(PREFIX + "/upcoming", params={"board": "x" * 65}).status_code == 422
+    for name in ("all", "nao-existe"):
+        r = client.get(PREFIX + "/upcoming", params={"board": name})
+        assert r.status_code == 404 and r.json()["detail"] == "not_found"
+
+
 def test_card_route_returns_a_read_only_detail(client):
     with _conn() as conn:
         top = create_task(conn, title="WP-1 — top")

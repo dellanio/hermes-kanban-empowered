@@ -134,3 +134,18 @@ def test_record_reads_the_current_sha_and_refuses_dirty_or_stale(tmp_path):
     _git(repo, "commit", "-qam", "b")  # new SHA without a record
     assert gate.record(repo) is None
     assert gate.record(tmp_path / "missing") is None
+
+
+def test_git_never_inherits_the_callers_stdin(tmp_path, monkeypatch):
+    """Inside a Hermes managed worker on Windows the inherited stdin is the worker's control pipe: git hangs on
+    it, the 20 s timeout kills only the wrapper and ``subprocess.run`` then waits forever, so the ``pre_tool_call``
+    hook never returns and every later tool call of the worker is refused. Seen on a real card, 2026-11-24."""
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        return subprocess.CompletedProcess(cmd, 0, stdout="x\n", stderr="")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate._git(tmp_path, "rev-parse", "HEAD") == "x\n"
+    assert seen.get("stdin") is subprocess.DEVNULL

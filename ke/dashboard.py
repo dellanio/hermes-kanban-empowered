@@ -26,7 +26,7 @@ import logging
 import os
 from typing import Any, Optional
 
-from . import conditions, covers, flow, graph, handoff, hermes_api, messages, telegram
+from . import conditions, covers, flow, graph, handoff, hermes_api, messages, telegram, upcoming
 from .asks import parse_ask
 from .inbound import apply_answer
 from .infra import OWNER_PATTERNS, InfraRecovery
@@ -696,6 +696,11 @@ def _comments(api: Any, conn: Any, task_id: str, now: float) -> list:
 def graph_view(settings: Settings, now: float, board: str, api: Any = hermes_api) -> dict:
     """``GET /graph``: the project map of one board (see ``ke.graph``). LookupError for an unknown board."""
     return graph.graph(settings, now, board, api)
+
+
+def upcoming_view(settings: Settings, now: float, board: str, api: Any = hermes_api) -> dict:
+    """``GET /upcoming``: the next cards of one board (see ``ke.upcoming``). LookupError for an unknown board."""
+    return upcoming.upcoming(settings, now, board, api)
 
 
 def project_story(settings: Settings, store: Store, now: float, board: str, api: Any = hermes_api) -> dict:

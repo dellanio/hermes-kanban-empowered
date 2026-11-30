@@ -11,6 +11,7 @@
  *   GET  /count     the number of waits that need you (the Kanban header button's badge)
  *   GET  /item      one item: the reminder text exactly as Telegram shows it, conditions, comments
  *   GET  /graph     the project map of one board: up to 100 cards, links, levels and timeline periods
+ *   GET  /upcoming  the next cards of one board, in Hermes' dispatch order (a forecast)
  *   GET  /card      one card for the map's read-only panel
  *   POST /answer    the owner's answer, classified and applied exactly like a Telegram reply
  *   POST /board-status  a board's status (active / suspended / done) from the "Projects" panel
@@ -402,6 +403,27 @@ const CSS = `
 .ke-map-panel-title { font-weight: 600; overflow-wrap: anywhere; }
 .ke-map-link { background: none; border: none; padding: 0; color: var(--ui-text-primary); text-decoration: underline; cursor: pointer;
   font: inherit; text-align: left; }
+.ke-next { position: relative; display: flex; flex-direction: column; gap: 6px; }
+.ke-next-lane { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 4px 2px 6px; }
+.ke-next-now, .ke-next-tail, .ke-next-empty { flex: none; display: flex; align-items: center; padding: 6px 10px; border-radius: 8px;
+  font-size: 0.75rem; }
+.ke-next-now { border: 1px solid var(--ui-green); color: var(--ui-text-primary);
+  background: color-mix(in srgb, var(--ui-green) 12%, var(--ui-bg-elevated)); font-weight: 600; }
+.ke-next-tail, .ke-next-empty { border: 1px dashed var(--ui-stroke-secondary); color: var(--ui-text-tertiary); }
+.ke-next-arrow { flex: none; align-self: center; line-height: 1; font-size: 0.75rem; color: var(--ui-text-tertiary); }
+.ke-next-card { flex: none; display: flex; gap: 8px; align-items: flex-start; padding: 6px 10px; border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary); background: var(--ui-bg-elevated); color: var(--ui-text-primary); font: inherit;
+  text-align: left; cursor: pointer; }
+.ke-next-card:focus-visible { outline: 2px solid var(--ui-text-primary); outline-offset: 2px; }
+.ke-next-num { flex: none; width: 18px; height: 18px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 0.6875rem; font-weight: 600; background: var(--ui-bg-quaternary); color: var(--ui-text-secondary); }
+.ke-next-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ke-next-title { font-size: 0.75rem; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; }
+.ke-next-meta { font-size: 0.6875rem; color: var(--ui-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ke-next-note { font-size: 0.6875rem; color: var(--ui-text-tertiary); }
+.ke-next .ke-map-panel { top: 0; }
+.ke-next-invite { display: flex; align-items: center; justify-content: center; min-height: 60px; color: var(--ui-text-tertiary); text-align: center; }
 .ke-map-invite { display: flex; align-items: center; justify-content: center; min-height: 140px; color: var(--ui-text-tertiary); text-align: center; }
 @container (max-width: 900px) {
   .ke-cols { grid-template-columns: minmax(0, 1fr); }
@@ -2071,6 +2093,125 @@ function MapCardPanel({ board, taskId, t, onPick, onClose }) {
   })
 }
 
+// The next cards of one board (GET /upcoming): a single lane, in Hermes' dispatch order, the server's forecast.
+function useUpcoming(board, active) {
+  return useQuery({
+    queryKey: [ID, 'upcoming', board],
+    queryFn: () => api('/upcoming?board=' + encodeURIComponent(board)),
+    enabled: !!board,
+    refetchInterval: active ? POLL_MS : false,
+    staleTime: POLL_MS / 2,
+    retry: 1
+  })
+}
+
+function upNextReason(t, e) {
+  if (e.reason === 'after') return t('ui.next.reason.after', { title: e.after })
+  return e.reason === 'review' ? t('ui.next.reason.review') : t('ui.next.reason.ready')
+}
+
+function UpNext({ boards, names, statuses, filter, t }) {
+  const [board, setBoardState] = useState(() => storageGet('next_board', '') || (filter && filter !== 'all' ? filter : ''))
+  const [panel, setPanel] = useState(null)
+  const sectionRef = useRef(null)
+  const visible = useInView(sectionRef)
+  const known = !board || (boards || []).includes(board)
+
+  useEffect(() => {
+    if (!known) {
+      setBoardState('')
+      storageSet('next_board', '')
+    }
+  }, [known])
+
+  const q = useUpcoming(known ? board : '', visible)
+  const data = q.data && q.data.board === board ? q.data : null
+  const setBoard = value => {
+    const next = value === 'all' ? '' : value
+    setBoardState(next)
+    storageSet('next_board', next)
+    setPanel(null)
+  }
+
+  const bar = jsx(BoardFilter, {
+    boards: boards || [],
+    names,
+    statuses,
+    value: board || 'all',
+    allLabel: t('ui.map.select'),
+    onChange: setBoard,
+    t
+  })
+
+  let body
+  if (!board) {
+    body = jsx('div', { className: 'ke-next-invite', children: t('ui.next.invite') })
+  } else if (!data && q.isError) {
+    body = jsx('div', { className: 'ke-next-invite', children: t('ui.offline') })
+  } else if (!data) {
+    body = jsx('div', { className: 'ke-next-invite', children: t('ui.loading') })
+  } else {
+    const running = data.running || []
+    const steps = []
+    ;(data.next || []).forEach((e, i) => {
+      steps.push(jsx('span', { className: 'ke-next-arrow', 'aria-hidden': 'true', children: '↓' }, 'a' + e.id))
+      steps.push(
+        jsxs(
+          'button',
+          {
+            type: 'button',
+            className: 'ke-next-card',
+            title: e.title,
+            onClick: () => setPanel(e.id),
+            children: [
+              jsx('span', { className: 'ke-next-num', children: String(i + 1) }),
+              jsxs('span', {
+                className: 'ke-next-body',
+                children: [
+                  jsx('span', { className: 'ke-next-title', children: e.title }),
+                  jsx('span', {
+                    className: 'ke-next-meta',
+                    children: (e.assignee || t('ui.map.no_agent')) + ' · ' + upNextReason(t, e)
+                  })
+                ]
+              })
+            ]
+          },
+          e.id
+        )
+      )
+    })
+    const tail = [
+      data.more > 0 ? t('ui.next.more', { n: data.more }) : null,
+      data.behind_blocked > 0 ? t('ui.next.behind', { n: data.behind_blocked }) : null
+    ].filter(Boolean)
+    body = jsxs('div', {
+      className: 'ke-next',
+      children: [
+        jsxs('div', {
+          className: 'ke-next-lane',
+          children: [
+            jsx('div', {
+              className: 'ke-next-now',
+              title: running.map(r => r.title).join('\n'),
+              children: running.length ? t('ui.next.now', { n: running.length }) : t('ui.next.idle')
+            }),
+            ...steps,
+            steps.length ? null : jsx('div', { className: 'ke-next-empty', children: t('ui.next.empty') }),
+            tail.length
+              ? jsx('div', { className: 'ke-next-tail', title: (data.blockers || []).join('\n'), children: tail.join(' · ') })
+              : null
+          ]
+        }),
+        jsx('div', { className: 'ke-next-note', children: t('ui.next.forecast') }),
+        panel ? jsx(MapCardPanel, { board, taskId: panel, t, onPick: setPanel, onClose: () => setPanel(null) }, panel) : null
+      ]
+    })
+  }
+
+  return jsx('div', { ref: sectionRef, children: jsx(Section, { title: t('ui.next.title'), extra: bar, children: body }) })
+}
+
 function ProjectMap({ boards, names, statuses, filter, t, onOpen }) {
   const [board, setBoardState] = useState('') // folded on load: nothing is drawn until a project is picked
   const [open, setOpen] = useState(false)
@@ -2490,6 +2631,7 @@ function EmpoweredPage() {
               className: 'ke-col',
               children: [
                 jsx(Running, { rows: data.running || [], t }),
+                jsx(UpNext, { boards: data.boards || [], names: data.board_names, statuses: statusOf, filter: board, t }),
                 chain
                   ? jsx(BlockChain, { target: chain, t, onClose: () => setChain(null) }, chain.board + '/' + chain.task_id)
                   : jsx(Timeline, { entries: data.timeline || [], t, nowS }),

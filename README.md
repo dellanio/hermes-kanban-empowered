@@ -5,7 +5,7 @@
 **A redesign for the Hermes kanban: clear asks, live status and recovery, so no card stays silently stuck.**
 
 [![Hermes plugin](https://img.shields.io/badge/Hermes-Plugin-7F52FF.svg?style=flat)](https://github.com/NousResearch/hermes-agent)
-[![Version](https://img.shields.io/badge/Version-0.4.0-blue.svg?style=flat)](plugin.yaml)
+[![Version](https://img.shields.io/badge/Version-0.5.0-blue.svg?style=flat)](plugin.yaml)
 [![Python](https://img.shields.io/badge/Python-Standard%20library%20only-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org)
 [![Telegram](https://img.shields.io/badge/Telegram-Two--way%20replies-26A5E4.svg?style=flat&logo=telegram&logoColor=white)](https://core.telegram.org/bots/api)
 [![Languages](https://img.shields.io/badge/Languages-en%20%7C%20pt%20%7C%20pt--BR-green.svg?style=flat)](locales)
@@ -127,6 +127,8 @@ Hermes Desktop page (*Empowered*). Captured from a live install; the sidebar is 
 | **Explain everything** | `explain <card>` lists the conditions that keep a card from moving; `status` / `status --watch` show the fleet; `doctor` checks the whole setup. |
 | **Empowered dashboard** | A Hermes Desktop page (sidebar menu and Kanban header button): counters, *Needs you* sorted by impact, *Running now*, the coordinator's timeline, infrastructure health, and a drawer to read the ask and **answer it from the desktop**. |
 | **Project map** | Pick a project on the dashboard and see its cards as a flow, lane by agent: by dependency level or as a timeline (done by period, now, up next). Up to 100 cards, open ones first; read-only. |
+| **Next cards** | Right under *Running now*: the next 5 cards of a project in the order Hermes' dispatcher will take them (review first, then priority, then oldest), each with its profile and why it waits, plus how many more are queued and how many wait behind a blocked card. Read-only forecast. |
+| **Review chain and gate guards** | Opt-in worker guards. A card that names its reviewers (`Reviews: a -> b`) is completed only by the last one; a card marked `Gate: required` asks for review only with a passing gate record for its current commit, and `Gate: required, auto allowed` lets a gate-approved change complete on its own. Both fail open. |
 | **Explain a project's blocks** | Needs you groups its cards by project; one click asks the Hermes auxiliary model for a plain account of every card of the project that waits on you: what each is stuck on, what to answer or run, and in which order. Commands come with a Copy button. |
 | **Project status** | Mark a board Active, Suspended or Done: suspended projects leave the dashboard's main list, stop getting reminders and have new claims held (via the core veto hook). |
 | **Settings screen** | Every setting editable from Hermes Desktop (Capabilities / Settings > Plugins). |
@@ -161,6 +163,14 @@ Details:
 - **Infrastructure failures.** When Hermes' failure breaker parks a card only because the host
   failed (gateway, worker persistence), the plugin undoes the park, within a budget of 2 undos per
   card per 24 h. A burst of 3 infrastructure exits within 1 h raises one systemic alert.
+- **Review chain (opt-in, `guards.review_chain`).** A card whose body names its reviewers (`Reviews: a -> b`,
+  or `Revisões: a → b`) is completed only by the last reviewer. The worker guard refuses `kanban_complete` from
+  the implementer (ask the first reviewer with `kanban_request_review`) and from a middle reviewer (hand it on
+  with `kanban_request_changes`). Without it a worker that completes its own card skips every review, and the
+  cards that depend on it start as if it had been approved. See [Review chain and gate guards](#review-chain-and-gate-guards).
+- **Gate (opt-in, `guards.gate`).** A card with `Gate: required` (or `Gate: obrigatório`) needs a passing gate
+  record for its current commit before the implementer may call `kanban_request_review`; with `auto allowed` on
+  the card and decision `auto` in the record, the implementer may complete it past the review chain.
 - **Visibility.** `explain` says why a card is (not) moving, `status` lists the fleet, and a pinned
   Telegram message (the live panel) is kept up to date. `status --watch` shows the same panel in
   the terminal.
@@ -168,7 +178,7 @@ Details:
 The plugin coexists with Hermes' own notifier: it never repeats the native completed, blocked,
 gave_up, crashed, review or block_loop_detected messages.
 
-**Status:** v0.4.0.
+**Status:** v0.5.0.
 
 ---
 
@@ -177,7 +187,7 @@ gave_up, crashed, review or block_loop_detected messages.
 ```mermaid
 flowchart TD
     subgraph Workers ["Every worker profile"]
-        Guard["Worker guard (pre_tool_call)"] -->|"structured ask on kanban_block"| Board[("Hermes kanban boards")]
+        Guard["Worker guard (pre_tool_call)"] -->|"structured ask on kanban_block; review chain and gate (opt-in)"| Board[("Hermes kanban boards")]
     end
 
     subgraph Coord ["Coordinator profile (gateway)"]
@@ -258,7 +268,12 @@ What the plugin does beyond its own data, for review before installing:
   a guard-held card when you run `release`. Its own SQLite store and leader lock under
   `plugin-data/kanban-empowered` (`shared_state_dir`). Telegram messages to the configured owner chats only,
   with one pinned live panel in the default owner's chat.
-- **No shell commands**, no subprocesses, no stored credentials (it never writes or caches the token).
+- **Subprocesses.** Only with `guards.gate` on, and only when the implementer of a card marked
+  `Gate: required` calls `kanban_request_review` or `kanban_complete`: `git rev-parse HEAD`,
+  `git rev-parse --git-common-dir` and `git status --porcelain --untracked-files=no` in that card's workspace,
+  read-only (no window, stdin closed, 20 s timeout), then a read of `<git-common-dir>/kanban-gate/<sha>.json`.
+  Nothing else is run.
+- **No shell commands**, no stored credentials (it never writes or caches the token).
 - **Private core imports** (all in `ke/hermes_api.py`, the plugin's only adapter to Hermes; `hermes plugins
   validate` lists them as a rule 9 warning): `hermes_cli.kanban_db`, `kanban_db_boards` and
   `kanban_db_connect` (board and card reads and writes), `agent.i18n` and `agent.i18n_layers` (the Hermes
@@ -344,6 +359,8 @@ plugins:
             waits: { default_owner: ops }
         guards:
           alert_after: 30m
+          # review_chain: true   # "Reviews: a -> b" on a card: only the last reviewer completes it
+          # gate: true           # "Gate: required" on a card: review needs a passing gate record
         infra_failures:
           undo_budget: { count: 2, window: 24h }
           alert_count: 3
@@ -374,6 +391,8 @@ plugins:
 | `waits.handoff_repeat` | `1h` | ...and again every this long while still not picked up. |
 | `waits.require_structured_ask` | `true` | The worker guard requires the three-line ask. |
 | `guards.alert_after` | `30m` | How long a respawn guard may hold a card before the owner is told (repeated every `waits.digest`). |
+| `guards.review_chain` | `false` | Enforce the review chain a card names (`Reviews: a -> b`). See [Review chain and gate guards](#review-chain-and-gate-guards). |
+| `guards.gate` | `false` | Enforce `Gate: required` on a card: `kanban_request_review` needs a passing gate record for the current commit. |
 | `infra_failures.undo_budget` | `{count: 2, window: 24h}` | Breaker parks undone per card per window. |
 | `infra_failures.alert_count` / `alert_window` | `3` / `1h` | Systemic alert threshold. |
 | `infra_failures.patterns` | see above | Error substrings that mark a worker failure as the host's. |
@@ -386,6 +405,27 @@ already uses), read only through Hermes' secret scope (`agent.secret_scope.get_s
 there the plugin takes the launch profile's own value from Hermes' launch-profile scope, and in a context
 serving another profile it gets no token (one warning) rather than borrowing one. The plugin only calls
 `sendMessage`, `editMessageText` and `pinChatMessage`; it never polls the bot.
+
+### Review chain and gate guards
+
+Both are off by default and run in every worker profile, inside the same `pre_tool_call` guard as the
+structured ask. They read only the body of the worker's own card, and **fail open**: on any read error the
+tool call goes through, so a worker is never wedged.
+
+- **Review chain** (`guards.review_chain: true`). The first line of the card body that reads
+  `Reviews: builder-review -> security` (also `Review:`, `Revisões:`; separators `->`, `→`, `=>`, `>`, `,`, `;`)
+  names the reviewers, in order. Only the last one may call `kanban_complete`. The implementer is told to ask
+  the first reviewer with `kanban_request_review`; a middle reviewer is told to hand the card on with
+  `kanban_request_changes` ("approved, on to <next>"). `Reviews: none` turns it off for that card.
+- **Gate** (`guards.gate: true`). A card whose body has `Gate: required` (or `Gate: obrigatório`) needs a gate
+  record before its implementer may call `kanban_request_review`. The project's own gate script (not part of
+  this plugin) runs the checks on the card's commit and writes `<git-common-dir>/kanban-gate/<sha>.json` with at
+  least `{"sha", "status", "decision"}`: `status` is `pass`, `fail` or `empty` (no checks configured) and
+  `decision` is `auto` or `reviewer`. The record counts only for the exact commit it names, on a clean tree
+  (tracked files). A missing record or a red one refuses the call with the reasons. With
+  `Gate: required, auto allowed` and `"decision": "auto"` in a passing record, the implementer may also complete
+  the card past the review chain. To find the commit, the guard runs `git rev-parse` and
+  `git status --porcelain` (read-only, no window, stdin closed, 20 s timeout) in the card's workspace.
 
 ---
 
@@ -443,7 +483,8 @@ Limits of the form:
 
 Keys the form cannot express stay in `config.yaml`: `coordinator_profile`,
 `shared_state_dir`, `telegram.owner_ids` (several owners), `telegram.reply_ttl`, `boards`,
-`waits.human_kinds` and `infra_failures.alert_count` / `alert_window` / `patterns`.
+`waits.human_kinds`, `guards.review_chain`, `guards.gate` and `infra_failures.alert_count` / `alert_window` /
+`patterns`.
 
 [`docs/catalog/kanban-empowered.yaml`](docs/catalog/kanban-empowered.yaml) is the draft entry for the
 Hermes plugin catalog (the card image comes from there, not from `plugin.yaml`).
@@ -464,8 +505,8 @@ the Desktop half enabled in **Capabilities > Plugins**.
   The palette command *Kanban Empowered* opens it too.
 - The page shows four counters (need you, impacted cards, active workers, incidents), then the
   **Project map**, then two columns. On the left, **Needs you** (sorted by cards held behind, then age;
-  infrastructure cards whose undo budget is used up in red). On the right, **Running now**, **Coordinator
-  at work** (the last 10 actions: unblocks via Telegram/desktop/CLI, released guards, undone infrastructure
+  infrastructure cards whose undo budget is used up in red). On the right, **Running now**, **Next cards**,
+  **Coordinator at work** (the last 10 actions: unblocks via Telegram/desktop/CLI, released guards, undone infrastructure
   failures, reminders sent, panel updates) and **Infrastructure** (failures in the last hour, systemic
   alert, Telegram path, cards out of retries). It refreshes every 10 s and can be filtered by board.
 - **Needs you** and **Running now** group their cards in one box per project, in the order of the most
@@ -507,6 +548,16 @@ the Desktop half enabled in **Capabilities > Plugins**.
   It is computed from the events Hermes already records on each card plus the plugin's sent reminders, and
   cached for one minute.
 
+- **Next cards** (right under **Running now**, since one continues the other): pick a project and a single
+  lane, top to bottom, shows what is running now and the next 5 cards Hermes' dispatcher is expected to take,
+  numbered, each with its profile and why it waits ("in the queue", "awaiting review", "after <card>").
+  It mirrors the dispatcher's order: cards in review that nobody holds first, then ready ones, by priority
+  and then oldest; a `todo` card comes after the cards it waits on, nearest first. A card that waits, directly
+  or through other cards, on a blocked card is only counted ("+N waiting on a blocked card"; the tooltip names
+  the blocked cards, which already show under **Needs you**), as is the rest of the queue ("+N more in the
+  queue"). It is a forecast: a priority change, new cards an agent creates or a profile at its limit can
+  reorder it. A click opens the map's read-only card panel. It only reads (`GET /upcoming?board=<slug>`),
+  refreshes every 10 s while on screen and is cached for 5 s per project.
 - **Project map** (between the counters and the two columns of **Main**; folded until a project is picked,
   and the fold button hides it again): pick a project and its cards are drawn as a flow,
   one lane per agent, with their links. **By profile** places each card by dependency level; **Timeline**
@@ -685,13 +736,14 @@ messages only. Telegram messages never show card ids, hashes or role names; the 
 
 ## 🚧 What it does not do yet
 
-- The veto hooks are used only to hold claims on Suspended/Done projects. There is no refusal at
-  completion time, no resource locks or quota groups (`quota`, `held` commands), no gate verdicts
-  or four-eyes review.
+- The core veto hooks are used only to hold claims on Suspended/Done projects. The review chain and
+  gate guards refuse the worker's own tool call (`pre_tool_call`), not the completion in the kanban core: a
+  card completed from the CLI or the dashboard is not checked. No resource locks or quota groups (`quota`,
+  `held` commands), and the plugin does not run the gate checks itself (the project's gate script does).
 - Review-lane claims on a Suspended/Done project are not held yet (needs a core patch update, see
   "Project status").
-- No agent tools (`kanban_true_state`, `kanban_verdict`); the only agent-facing check is the
-  structured ask on `kanban_block`.
+- No agent tools (`kanban_true_state`, `kanban_verdict`); the agent-facing checks are the structured ask
+  on `kanban_block` and the opt-in review chain and gate guards.
 - Breaker parks are not tracked as human waits (no reminders for them): the infrastructure
   recovery and its alerts handle them, and Hermes' own notifier announces the `gave_up`.
 - No quiet hours. Reminders follow the wall clock; while the gateway is down they wait, then go

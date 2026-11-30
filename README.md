@@ -11,7 +11,7 @@
 [![Languages](https://img.shields.io/badge/Languages-en%20%7C%20pt%20%7C%20pt--BR-green.svg?style=flat)](locales)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](LICENSE)
 
-*Every board gets its own project status, a dashboard that explains what is happening, a live summary of what each agent is doing, and a one-line way to answer what the kanban needs from you, from Telegram or Desktop.*
+*Every board gets its own project status, a dashboard that explains what is happening, a live summary of what each agent is doing and which cards run next, and a one-line way to answer what the kanban needs from you, from Telegram or Desktop.*
 
 ![Kanban Empowered](docs/assets/banner.jpg)
 
@@ -32,12 +32,39 @@ Stop digging through card comments to find out what's going on. With a fleet of 
 1. **Blocked?** It shows you exactly where the block starts and what it's holding back.
 2. **Waiting on you?** A structured ask, reminders that escalate, and a one-line reply.
 3. **Stuck for a technical reason?** It fixes what's safe to fix and tells you why about the rest.
+4. **What happens next?** The next cards of each project, in the order Hermes will run them, right under what is running now.
+5. **Review skipped?** Opt-in guards keep a worker from completing its own card past the reviewers or a red gate.
 
 **No card stays silently stuck.**
 
 ---
 
+## 🆕 What's new in 0.5.0
+
+- **Next cards.** Right under *Running now*, one lane per project with the next 5 cards Hermes' dispatcher is
+  expected to take, each with its profile and why it waits; cards held behind a blocked card are counted and the
+  blocked card is named. [See it](#running-now-and-next-cards).
+- **Review chain guard (opt-in).** `Reviews: a -> b` on a card: only the last reviewer can complete it.
+- **Gate guard (opt-in).** `Gate: required` on a card: the agent asks for review only once the project's gate
+  passes on that exact commit; `auto allowed` lets a gate-approved change complete on its own.
+  [Both guards](#review-chain-and-gate-guards).
+- **Fix:** the gate guard no longer hangs a managed worker on Windows.
+
+Full notes: [v0.5.0 release](https://github.com/dellanio/hermes-kanban-empowered/releases/tag/v0.5.0).
+
+---
+
 ## 📸 Screenshots
+
+### Running now and Next cards
+
+What each agent is doing right now, and right under it, what runs next: the next 5 cards of a project in
+Hermes' dispatch order, each with its profile and why it waits. Cards held behind a blocked card are counted.
+
+<div align="center">
+  <img src="docs/assets/screenshots/10-next-cards.png" alt="Running now with a live summary of the agent's work, and under it Next cards: a single lane with the next 5 cards of the project" width="480" />
+  <br/><sub><b>Running now</b> and <b>Next cards</b>, side by side in the right column of the page</sub>
+</div>
 
 ### Project map
 
@@ -53,8 +80,8 @@ waiting on you in amber, the running ones in green. **By profile** orders the ca
   <br/><sub><b>Timeline</b>: done cards by the day they finished, then <b>Now</b> and <b>Up next</b></sub>
 </div>
 
-The two map images are rendered by the plugin's own `desktop/plugin.js` and backend from a made-up demo
-project; the Desktop's own buttons and icons are approximated.
+The map and *Next cards* images are rendered by the plugin's own `desktop/plugin.js` and backend from a
+made-up demo project; the Desktop's own buttons and icons are approximated.
 
 ### The rest of the page
 

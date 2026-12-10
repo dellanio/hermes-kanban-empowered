@@ -12,8 +12,11 @@ permissions:
 jobs:
   semgrep:
     runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep:1.183.0
     steps:
-      - uses: actions/checkout@v4
-      - uses: semgrep/semgrep-action@v1
+      - uses: actions/checkout@v5
+      - run: semgrep scan --config auto --sarif --output semgrep.sarif
+      - uses: github/codeql-action/upload-sarif@v3
         with:
-          config: auto
+          sarif_file: semgrep.sarif
